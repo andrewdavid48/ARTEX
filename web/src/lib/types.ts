@@ -1894,6 +1894,18 @@ export interface ChatBridgeStatus {
   last_update_at?: string;
 }
 
+// Read-only API access token (System, Access tokens). The token itself is only in the create response.
+export interface AccessToken {
+  id: number;
+  name: string;
+  prefix: string;
+  scope: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
 export interface ChatBridge {
   kind: string;
   configured: boolean;

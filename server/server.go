@@ -948,6 +948,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/notify/deliveries", s.notifyListDeliveries)
 	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
 	// Inbound chat bridges, one per transport kind (telegram).
+	mux.HandleFunc("GET /api/access-tokens", s.accessTokenList)
+	mux.HandleFunc("POST /api/access-tokens", s.accessTokenCreate)
+	mux.HandleFunc("DELETE /api/access-tokens/{id}", s.accessTokenRevoke)
 	mux.HandleFunc("GET /api/chat-bridges", s.chatBridgeList)
 	mux.HandleFunc("PUT /api/chat-bridges/{kind}", s.chatBridgeSave)
 	mux.HandleFunc("POST /api/chat-bridges/{kind}/test", s.chatBridgeTest)

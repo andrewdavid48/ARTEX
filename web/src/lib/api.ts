@@ -8,6 +8,7 @@ import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import type {
+  AccessToken,
   ActiveFindingRetest,
   Activity,
   Agent,
@@ -1078,6 +1079,12 @@ export const api = {
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
 
+  // ---- Read-only access tokens ----
+  // The create response is the only place the token appears; the list carries its prefix only.
+  accessTokens: () => get<AccessToken[]>(`/access-tokens`).then(arr),
+  createAccessToken: (name: string, expiresDays: number) =>
+    post<{ token: string; item: AccessToken }>(`/access-tokens`, { name, expires_days: expiresDays }),
+  revokeAccessToken: (id: number) => del<AccessToken>(`/access-tokens/${id}`),
   // ---- Inbound chat bridge ----
   // One bridge per chat app kind. PUT semantics: omitted fields keep their stored value, and a masked
   // config value sent back as-is keeps the stored secret.

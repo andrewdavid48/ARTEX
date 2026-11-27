@@ -329,7 +329,9 @@ func hostWithPort(host, scheme string) string {
 }
 
 // requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt.
+// /api/auth/*, /api/health and /api/ready are exempt. A bearer access token
+// (access_tokens.go) is checked instead of a session and reaches only its
+// read routes; h must be the routing mux for that check.
 // A state-changing request whose session is the cookie must be same-origin
 // (see sameOrigin), so that a foreign page cannot act with the operator's
 // session. Requests that carry a bearer token, and GET and HEAD, are not checked.
@@ -338,6 +340,10 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
 			h.ServeHTTP(w, r)
+			return
+		}
+		if at := bearerAccessToken(r); at != "" {
+			s.serveAccessToken(w, r, h, at)
 			return
 		}
 		tok := extractToken(r)

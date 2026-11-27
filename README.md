@@ -303,6 +303,8 @@ worker remains confined to the intent it claimed.
   for every call.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
   prompt/playbook material.
+- **Read-only MCP server**: `cmd/artex-mcp` exposes tasks, findings, reports and runs to MCP clients
+  such as Claude Code, using a read-only token created in **System → Access tokens**.
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
