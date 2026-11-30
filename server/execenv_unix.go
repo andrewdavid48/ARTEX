@@ -39,6 +39,14 @@ var executorEnvNames = nameSet(
 	envExecBash, envExecUID, envExecGID, envExecHome,
 )
 
+// The scanner database paths and no-update switches (scanner_db.go) cross too:
+// they point trivy and grype at the server's read-only copy.
+func init() {
+	for _, n := range ScannerDBEnvNames {
+		executorEnvNames[n] = true
+	}
+}
+
 func nameSet(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
 	for _, n := range names {

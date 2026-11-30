@@ -223,6 +223,9 @@ func run() int {
 	}
 	defer mgr.Close()
 	mgr.StartEgressFirewall(ctx, egressFW)
+	// trivy/grype databases: seeded from the image, refreshed every 24 h, and
+	// exported to agent processes before any of them starts.
+	mgr.StartScannerDB(ctx)
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.

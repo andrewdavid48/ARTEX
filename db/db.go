@@ -413,7 +413,11 @@ WHERE NOT EXISTS (SELECT 1 FROM asset_intercept_rules WHERE builtin AND kind=$1 
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":      {"pentest", "worker"},
+	"exposure-audit": {"pentest", "worker"},
+	"supply-chain":   {"pentest", "worker"},
+	"aws-posture":    {"pentest", "worker"},
+	"detection-hunt": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
