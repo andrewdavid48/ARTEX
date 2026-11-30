@@ -620,6 +620,8 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 		writeErr(w, 404, "pin not found")
 		return
 	}
+	// The egress firewall drops the revoked addresses now, not at its next tick.
+	s.m.interceptor.TargetsChanged()
 	writeJSON(w, 200, pin)
 }
 

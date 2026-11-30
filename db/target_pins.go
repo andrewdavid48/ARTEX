@@ -585,3 +585,10 @@ WHERE status='active' AND port IN ($1, 0) AND host LIKE '%/%'`, port)
 	}
 	return false, rows.Err()
 }
+
+// ListActiveTargetPins returns every active pin of every task and
+// conversation: the approvals the agent egress firewall turns into its address
+// allowlist.
+func (d *DB) ListActiveTargetPins() ([]*TargetPin, error) {
+	return queryTargetPins(d, `SELECT `+targetPinCols+` FROM target_pins WHERE status='active' ORDER BY id`)
+}

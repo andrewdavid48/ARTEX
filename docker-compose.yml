@@ -33,6 +33,10 @@ services:
     # or file capability may raise them back to root.
     security_opt:
       - "no-new-privileges:true"
+    # The agent egress firewall (nftables, owned by the root server process)
+    # needs NET_ADMIN. Agent processes run without capabilities and cannot use it.
+    cap_add:
+      - NET_ADMIN
     depends_on:
       postgres:
         condition: service_healthy

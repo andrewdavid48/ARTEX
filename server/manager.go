@@ -257,6 +257,8 @@ type DeleteTaskResult struct {
 // Manager owns the PostgreSQL data source (asset graph + every task's exploration
 // graph + config) and the in-memory set of task handles.
 type Manager struct {
+	// egress is the agent egress firewall (egress_firewall.go).
+	egress      egressState
 	dir         string
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore

@@ -140,6 +140,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 	if err := i.db.ReplaceTargetExemptions(out, changedBy, digest); err != nil {
 		return nil, "", err
 	}
+	i.targetsChanged()
 	return out, digest, nil
 }
 

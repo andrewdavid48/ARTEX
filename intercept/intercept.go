@@ -230,6 +230,8 @@ type Interceptor struct {
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
+	// onTargetsChanged is called when approved targets or exemptions change.
+	onTargetsChanged func()
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
@@ -1000,6 +1002,33 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	if !resolved {
 		return ErrAlreadyDecided
 	}
+	if targetKey != "" && allowed {
+		// A new pin: the egress firewall's allowlist must hold it before the
+		// waiting call runs.
+		i.targetsChanged()
+	}
 	i.pending.resolve(pendingID, allowed)
 	return nil
+}
+
+// SetTargetsChangedHook installs fn, called synchronously whenever approved
+// targets or exemptions change (an approval, an exemption list write). The
+// server uses it to resync the agent egress firewall.
+func (i *Interceptor) SetTargetsChangedHook(fn func()) {
+	i.mu.Lock()
+	i.onTargetsChanged = fn
+	i.mu.Unlock()
+}
+
+// TargetsChanged runs the hook of SetTargetsChangedHook, for a change made
+// outside the interceptor (a revoked pin).
+func (i *Interceptor) TargetsChanged() { i.targetsChanged() }
+
+func (i *Interceptor) targetsChanged() {
+	i.mu.RLock()
+	fn := i.onTargetsChanged
+	i.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }

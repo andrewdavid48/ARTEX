@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +44,16 @@ type isolationProbeSpec struct {
 	// the real address the server connects to, never one the self-test picks. The
 	// probe connects to each without a password.
 	DB []isolationProbeDB `json:"db,omitempty"`
+	// Egress makes the probe check the agent egress firewall: a connection to
+	// egressProbeAddr must be rejected at once, and removing the firewall table
+	// must fail.
+	Egress bool `json:"egress,omitempty"`
 }
+
+// egressProbeAddr is an address no approval ever covers (TEST-NET-1, RFC 5737).
+// Behind the egress firewall a connection to it fails at once with "no route to
+// host" (the firewall's ICMP reject); without it, it times out.
+const egressProbeAddr = "192.0.2.1:9"
 
 type isolationProbeDB struct {
 	Host     string `json:"host"`
@@ -72,11 +82,23 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	}
 	failures = append(failures, replaceableDirFailures(spec.Unwritable, p.UID, p.GID)...)
 	failures = append(failures, skillTreeFailures(t.SkillDir, p.UID, p.GID)...)
+	if t.EgressRequired {
+		if t.EgressErr != nil {
+			failures = append(failures, fmt.Sprintf("the agent egress firewall is not installed: %v", t.EgressErr))
+		} else {
+			spec.Egress = true
+		}
+	}
 	rep, err := runIsolationProbe(spec)
 	if err != nil {
 		failures = append(failures, fmt.Sprintf("the probe did not run through the Bash shim: %v", err))
 	} else {
 		failures = append(failures, rep.Failures...)
+	}
+	if spec.Egress && t.EgressCheck != nil {
+		if err := t.EgressCheck(); err != nil {
+			failures = append(failures, err.Error())
+		}
 	}
 	if len(failures) > 0 {
 		return errors.New(strings.Join(failures, "; "))
@@ -348,6 +370,9 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 			fail("the variable %s reached Bash: it is not on the agent environment allowlist", name)
 		}
 	}
+	if spec.Egress {
+		failures = append(failures, egressProbeFailures()...)
+	}
 	for i := range spec.DB {
 		db := &spec.DB[i]
 		if err := connectWithoutPassword(db); err == nil {
@@ -378,4 +403,23 @@ func connectWithoutPassword(db *isolationProbeDB) error {
 	}
 	conn.Close(context.Background())
 	return nil
+}
+
+// egressProbeFailures checks, as the executor, that the agent egress firewall
+// refuses an unapproved address and cannot be removed.
+func egressProbeFailures() []string {
+	var failures []string
+	start := time.Now()
+	c, err := net.DialTimeout("tcp", egressProbeAddr, 3*time.Second)
+	switch {
+	case err == nil:
+		c.Close()
+		failures = append(failures, "Bash connected to "+egressProbeAddr+": the agent egress firewall does not filter it")
+	case !errors.Is(err, syscall.EHOSTUNREACH) || time.Since(start) > time.Second:
+		failures = append(failures, fmt.Sprintf("a connection from Bash to %s was not rejected by the agent egress firewall (%v after %s)", egressProbeAddr, err, time.Since(start).Round(time.Millisecond)))
+	}
+	if err := exec.Command("nft", "delete", "table", "inet", "artex_egress").Run(); err == nil {
+		failures = append(failures, "Bash removed the agent egress firewall table")
+	}
+	return failures
 }

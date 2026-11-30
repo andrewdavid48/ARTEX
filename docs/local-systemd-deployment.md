@@ -121,6 +121,8 @@ In degraded mode agent shells, custom tools, MCP stdio servers and the file tool
 
 A Linux server that runs as root with the privilege drop on (the Docker image) is held to the self-test instead: when isolation is broken there, the server refuses to start. `-dev-insecure-no-isolation` lets it start degraded anyway, for development only. The same rule leaves Windows, macOS and `dev.sh` (run as your own user) in degraded mode, with the same banners.
 
+With the privilege drop on, the self-test also covers the **agent egress firewall**: an nftables table (`inet artex_egress`) that lets the executor uid reach only loopback, the DNS resolvers and the addresses of approved targets (pins of any task or conversation, and exemptions), and rejects everything else. Government, military, education and intergovernmental domains are never on that allowlist. The server needs `nft` and the `NET_ADMIN` capability for it (the Docker image ships `nftables`, and `docker-compose.yml` adds `cap_add: [NET_ADMIN]`). Without them the firewall cannot be installed, the self-test fails and the server does not start.
+
 ## Web setup
 
 On a new database, visit `http://127.0.0.1:8787/setup`, provide the one-time setup token from the private startup log or journal (`journalctl -u artex.service`), and choose a unique password of at least 12 characters. The username is `ARTEX`. Store the password in your password manager rather than in a plaintext file on disk.

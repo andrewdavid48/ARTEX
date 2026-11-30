@@ -193,8 +193,18 @@ func run() int {
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). On Linux as root a failure stops the start unless the
 	// escape is set; elsewhere the server starts degraded and says so.
+	// The agent egress firewall (package egressfw) is part of the isolation:
+	// installed here with an empty allowlist, checked by the self-test, and
+	// filled from the approved targets once the stores are open.
+	egressFW, egressErr := server.InstallEgressFirewall(priv)
 	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
 		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		EgressRequired: priv.Enabled, EgressErr: egressErr, EgressCheck: func() error {
+			if egressFW == nil {
+				return egressErr
+			}
+			return egressFW.Check()
+		},
 	})
 	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, *devNoIsolation)
 	if err != nil {
@@ -212,6 +222,7 @@ func run() int {
 		log.Fatalf("open stores: %v", err)
 	}
 	defer mgr.Close()
+	mgr.StartEgressFirewall(ctx, egressFW)
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.

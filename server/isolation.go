@@ -58,6 +58,14 @@ type IsolationTargets struct {
 	// DSN is the server's database DSN; only its hosts, ports, user and database
 	// name reach the probe, never its password.
 	DSN string
+	// EgressRequired makes the agent egress firewall (package egressfw) part of
+	// the isolation: EgressErr is why it could not be installed, and when it
+	// was, the probe checks as the executor that an unapproved address is
+	// refused and that the firewall cannot be removed, and EgressCheck confirms
+	// afterwards that it is still in place.
+	EgressRequired bool
+	EgressErr      error
+	EgressCheck    func() error
 }
 
 // EnforceIsolation decides the start from the self-test result, the platform goos
