@@ -2223,7 +2223,6 @@
   "Superseded": "Yerini yenisi aldı",
   "Supplementary verification": "Ek doğrulama",
   "Supporting evidence": "Destekleyici kanıt",
-  "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites": "Alan adları / IP'ler / URL'ler için tam ve bulanık eşleşmeyi, ayrıca CIDR ağlarını destekler; kamu (.gov / .gov.cn) ve eğitim (.edu / .edu.cn) siteleri için yerleşik bulanık engellerle gelir",
   "Sync assets into the store from external data sources": "Varlıkları dış veri kaynaklarından depoya eşitleyin",
   "Sync failed: {error}": "Eşitleme başarısız: {error}",
   "Sync finished; {count} assets ingested in total": "Eşitleme tamamlandı; toplam {count} varlık alındı",
@@ -2816,5 +2815,7 @@
   "Last used": "Son kullanım",
   "Revoke": "İptal et",
   "Revoke {name}?": "{name} iptal edilsin mi?",
-  "Clients using this token lose access at once. This cannot be undone; create a new token to restore access.": "Bu belirteci kullanan istemciler erişimi hemen kaybeder. Bu geri alınamaz; erişimi geri vermek için yeni bir belirteç oluşturun."
+  "Clients using this token lose access at once. This cannot be undone; create a new token to restore access.": "Bu belirteci kullanan istemciler erişimi hemen kaybeder. Bu geri alınamaz; erişimi geri vermek için yeni bir belirteç oluşturun.",
+  "Government, military, education and intergovernmental domains (.gov, .mil, .edu, .int, gov.uk, gc.ca, ac.uk, europa.eu and more) are blocked in code and cannot be turned off. Rules below add to that list.": "Devlet, askeri, eğitim ve hükümetlerarası alan adları (.gov, .mil, .edu, .int, gov.uk, gc.ca, ac.uk, europa.eu ve diğerleri) kodda engellenir ve kapatılamaz. Aşağıdaki kurallar bu listeye eklenir.",
+  "Locked": "Kilitli"
 }

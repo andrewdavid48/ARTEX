@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,23 @@ import (
 // proxy is not listening. With live, NewManager opens the store and starts the
 // recording proxy on a free loopback port, as in production; the proxy has no
 // exported stop, so it keeps listening until the test binary exits.
+// approveReplayTarget pins the test server's host and port, as an operator's
+// approval would: the recording proxy's egress gate refuses any destination no
+// task or conversation has approved.
+func approveReplayTarget(t *testing.T, s *Server, rawURL string) {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	var id int64
+	if err := s.m.pg.QueryRow(`INSERT INTO target_pins(host, port) VALUES ($1, $2) RETURNING id`, u.Hostname(), port).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM target_pins WHERE id=$1`, id) })
+}
+
 func replayServer(t *testing.T, trafficOn, live bool) (*Server, func(body string) *httptest.ResponseRecorder) {
 	t.Helper()
 	skipWithoutDSN(t)
@@ -43,6 +62,10 @@ func replayServer(t *testing.T, trafficOn, live bool) (*Server, func(body string
 		if m.traffic == nil {
 			t.Fatal("NewManager did not open the traffic store")
 		}
+		// The proxy records only while capture is on.
+		m.mu.Lock()
+		m.trafficOn = trafficOn
+		m.mu.Unlock()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			c, err := net.Dial("tcp", proxyAddr)
@@ -116,6 +139,7 @@ func TestTrafficReplayRouteEndToEnd(t *testing.T) {
 		_, _ = w.Write(append([]byte("got:"), b...))
 	}))
 	t.Cleanup(target.Close)
+	approveReplayTarget(t, s, target.URL)
 	url := target.URL + "/replayed?x=1"
 	req, _ := json.Marshal(map[string]any{
 		"method": "PUT", "url": url,
@@ -215,6 +239,7 @@ func TestTrafficReplayRouteApplyRulesToggle(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	t.Cleanup(target.Close)
+	approveReplayTarget(t, s, target.URL)
 
 	set := rewrite.Compile([]rewrite.Rule{{
 		ID: 7, Name: "tag", Enabled: true, Phase: rewrite.PhaseRequest,

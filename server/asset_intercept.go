@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -72,6 +73,10 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rule, err := pg.UpdateAssetInterceptRule(id, req.Kind, req.Pattern, req.Note, req.Enabled)
+	if errors.Is(err, db.ErrBuiltinAssetRule) {
+		writeErr(w, 403, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -89,7 +94,10 @@ func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "bad rule id")
 		return
 	}
-	if err := pg.DeleteAssetInterceptRule(id); err != nil {
+	if err := pg.DeleteAssetInterceptRule(id); errors.Is(err, db.ErrBuiltinAssetRule) {
+		writeErr(w, 403, err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -113,7 +121,10 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.ToggleAssetInterceptRule(id, req.Enabled); err != nil {
+	if err := pg.ToggleAssetInterceptRule(id, req.Enabled); errors.Is(err, db.ErrBuiltinAssetRule) {
+		writeErr(w, 403, err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

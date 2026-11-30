@@ -237,6 +237,14 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
+	// egressGate decides, before every upstream connection the proxy opens,
+	// whether the destination may be reached (SetEgressGate). Nil allows all.
+	egressGate atomic.Pointer[func(host string, port int) error]
+	// capture reports whether traffic capture is on (SetCaptureCheck). While it
+	// is off the proxy still runs, and still applies egressGate, but tunnels
+	// every connection without decrypting it and records nothing. Nil = on.
+	capture atomic.Pointer[func() bool]
+
 	dir   string
 	addr  string
 	db    *sql.DB
@@ -361,12 +369,21 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	//
+	// Every upstream connection go-mitmproxy opens (plain HTTP, CONNECT tunnels,
+	// intercepted HTTPS, WebSocket) first asks this function for its upstream, so
+	// it is also where the egress gate runs: an error here means no connection.
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if err := t.checkEgress(req); err != nil {
+			return nil, err
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		return !t.tunneling(hostOnly(req.Host))
+		return t.capturing() && !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
@@ -501,6 +518,86 @@ func hostOnly(hostport string) string {
 		return h
 	}
 	return hostport
+}
+
+// SetEgressGate installs the check every upstream connection of the proxy must
+// pass. fn receives the destination host (name or IP literal, as the client
+// asked for it) and port; a non-nil error refuses the connection and the client
+// gets a 502. Nil removes the check.
+func (t *Traffic) SetEgressGate(fn func(host string, port int) error) {
+	if fn == nil {
+		t.egressGate.Store(nil)
+		return
+	}
+	t.egressGate.Store(&fn)
+}
+
+// SetCaptureCheck installs the traffic-capture toggle the proxy reads on every
+// connection: off means tunnel without decrypting and record nothing.
+func (t *Traffic) SetCaptureCheck(fn func() bool) {
+	if fn == nil {
+		t.capture.Store(nil)
+		return
+	}
+	t.capture.Store(&fn)
+}
+
+func (t *Traffic) capturing() bool {
+	if fn := t.capture.Load(); fn != nil {
+		return (*fn)()
+	}
+	return true
+}
+
+// egressRefusal is the response the proxy returns for a request the egress
+// gate refuses, so the client (an agent's tool) reads why instead of a bare 502.
+func egressRefusal(err error) *mproxy.Response {
+	h := make(http.Header)
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Artex-Egress", "blocked")
+	return &mproxy.Response{StatusCode: http.StatusForbidden, Header: h,
+		Body: []byte("ARTEX egress gate: " + err.Error() + "\n")}
+}
+
+// ErrEgressBlocked wraps every refusal of the egress gate.
+var ErrEgressBlocked = errors.New("egress blocked")
+
+// checkEgress applies the egress gate to the destination of req.
+func (t *Traffic) checkEgress(req *http.Request) error {
+	if req == nil {
+		return nil
+	}
+	return t.checkEgressURL(req.URL, req.Host)
+}
+
+// checkEgressURL applies the egress gate to the destination u names, or to
+// hostHeader when u carries no host (a CONNECT request).
+func (t *Traffic) checkEgressURL(u *url.URL, hostHeader string) error {
+	fn := t.egressGate.Load()
+	if fn == nil || u == nil {
+		return nil
+	}
+	host, port := u.Hostname(), u.Port()
+	if host == "" {
+		host, port = hostOnly(hostHeader), ""
+		if _, p, err := net.SplitHostPort(hostHeader); err == nil {
+			port = p
+		}
+	}
+	n, _ := strconv.Atoi(port)
+	if n == 0 {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "ws":
+			n = 80
+		default:
+			n = 443
+		}
+	}
+	if err := (*fn)(host, n); err != nil {
+		slog.Warn("[traffic] egress blocked", "host", host, "port", n, "err", err)
+		return fmt.Errorf("%w: %s:%d: %v", ErrEgressBlocked, host, n, err)
+	}
+	return nil
 }
 
 // ProxyAddr returns the address workers should set as HTTP(S)_PROXY. A bare
@@ -726,6 +823,9 @@ const unavailableMarker = "[original request unavailable]\n"
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
+	if !t.capturing() {
+		return
+	}
 	if job := t.writeViews(rq, rs, lines); job != nil {
 		t.ftsq.add(*job)
 	}

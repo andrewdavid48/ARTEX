@@ -202,6 +202,10 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		req.Title = &title
 	}
 	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
+	if errors.Is(err, db.ErrTargetGateAlwaysOn) {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -585,11 +589,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
 		}
 	}
-	// Approval scope of this turn's tool calls for the target gate (chat and retester).
-	// The conversation's opt-in flag is the one read when the turn started: a
-	// switch through the API applies from the next turn.
-	gate := c.TargetGate
-	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{ConversationID: c.ID, Enabled: func() bool { return gate },
+	// Approval scope of this turn's tool calls for the target gate (chat and
+	// retester). The gate is always on (intercept.GateAlwaysOn).
+	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{ConversationID: c.ID, Enabled: intercept.GateAlwaysOn,
 		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: s.m.interceptor})
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
 	// step, so skip the raw-error entry — only surface genuine failures.

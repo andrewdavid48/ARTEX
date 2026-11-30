@@ -142,7 +142,7 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s.streams.Store(f, st)
-	if f.Request == nil || f.Request.URL == nil || (kind == "sse" && f.Response == nil) {
+	if f.Request == nil || f.Request.URL == nil || (kind == "sse" && f.Response == nil) || !s.t.capturing() {
 		return
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)

@@ -501,6 +501,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			// Egress gate of the recording proxy: every upstream connection must
+			// pass the protected-domain list, the block rules and an approved pin
+			// (intercept.CheckEgress). With capture off the proxy still runs this
+			// check, but tunnels without decrypting and records nothing.
+			tr.SetEgressGate(m.interceptor.CheckEgress)
+			tr.SetCaptureCheck(m.TrafficEnabled)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
@@ -913,16 +919,14 @@ func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 
-// ProxyAddr returns the egress proxy address agents route target traffic through:
-//   - capture ON  → the recording MITM proxy (which itself exits via the global
-//     proxy when one is set); agents also get its CA (see ProxyCACert).
-//   - capture OFF → the global egress proxy directly (empty CA — real target
-//     certs), or "" when no global proxy is set (direct, no recording).
-//
-// So the global proxy takes effect in both modes: at the MITM's upstream when
-// capturing, in the agent's own bash env / WebFetch when not.
+// ProxyAddr returns the egress proxy address agents route target traffic
+// through. Whenever the recording proxy exists it is the address, whether capture is on
+// or off: it is where the egress gate runs (intercept.CheckEgress), so agent
+// shell tools and the browser always pass through it. With capture off it
+// tunnels without decrypting (ProxyCACert is then "") and forwards to the
+// global proxy when one is set.
 func (m *Manager) ProxyAddr() string {
-	if m.traffic != nil && m.TrafficEnabled() {
+	if m.traffic != nil {
 		return m.traffic.ProxyAddr()
 	}
 	m.mu.RLock()
@@ -1067,12 +1071,11 @@ func (m *Manager) taskFromPG(pt *pgdb.Task) *Task {
 }
 
 // targetScope is the approval scope of this task's tool calls for the target
-// gate. wait bounds how long a gated call may wait for a human decision.
-// Enabled reads the task's opt-in flag on every call, so a switch through the
-// API takes effect on the next tool call.
+// gate. wait bounds how long a gated call may wait for a human decision. The
+// gate is always on (intercept.GateAlwaysOn); the task's stored flag is not read.
 func (t *Task) targetScope(wait time.Duration) intercept.TargetScope {
 	return intercept.TargetScope{
-		TaskID: t.ID, Enabled: t.targetGate.Load, WaitBound: wait, Interceptor: t.interceptor,
+		TaskID: t.ID, Enabled: intercept.GateAlwaysOn, WaitBound: wait, Interceptor: t.interceptor,
 		AssessmentIdentity: t.assessmentIdentity,
 	}
 }

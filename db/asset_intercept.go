@@ -1,6 +1,15 @@
 package db
 
-import "time"
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// ErrBuiltinAssetRule refuses a change to a built-in asset rule. Built-in rules
+// mirror the hardcoded protected-domain list (package protected), which is
+// enforced whatever the rows say; the rows are display-only and locked.
+var ErrBuiltinAssetRule = errors.New("built-in asset rules are hardcoded and cannot be edited, disabled or deleted")
 
 // AssetInterceptRule is one row of asset_intercept_rules — a global asset
 // blocklist entry. Unlike intercept_rules (which matches tool name / input),
@@ -56,25 +65,49 @@ RETURNING `+assetInterceptRuleCols,
 	return scanAssetInterceptRule(row)
 }
 
-// UpdateAssetInterceptRule replaces the editable fields of an existing rule.
+// UpdateAssetInterceptRule replaces the editable fields of an existing user
+// rule. A built-in rule is refused with ErrBuiltinAssetRule.
 func (d *DB) UpdateAssetInterceptRule(id int64, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
 	row := d.QueryRow(`
 UPDATE asset_intercept_rules
    SET enabled=$2, kind=$3, pattern=$4, note=$5
-WHERE id=$1
+WHERE id=$1 AND builtin=false
 RETURNING `+assetInterceptRuleCols,
 		id, enabled, kind, pattern, note)
-	return scanAssetInterceptRule(row)
+	r, err := scanAssetInterceptRule(row)
+	if errors.Is(err, sql.ErrNoRows) && d.isBuiltinAssetRule(id) {
+		return r, ErrBuiltinAssetRule
+	}
+	return r, err
 }
 
-// DeleteAssetInterceptRule removes a rule (built-in rules are deletable too).
+// DeleteAssetInterceptRule removes a user rule. A built-in rule is refused with
+// ErrBuiltinAssetRule.
 func (d *DB) DeleteAssetInterceptRule(id int64) error {
-	_, err := d.Exec(`DELETE FROM asset_intercept_rules WHERE id=$1`, id)
+	if d.isBuiltinAssetRule(id) {
+		return ErrBuiltinAssetRule
+	}
+	_, err := d.Exec(`DELETE FROM asset_intercept_rules WHERE id=$1 AND builtin=false`, id)
 	return err
 }
 
-// ToggleAssetInterceptRule flips the enabled state of a rule.
+// ToggleAssetInterceptRule flips the enabled state of a user rule. A built-in
+// rule is refused with ErrBuiltinAssetRule.
 func (d *DB) ToggleAssetInterceptRule(id int64, enabled bool) error {
-	_, err := d.Exec(`UPDATE asset_intercept_rules SET enabled=$2 WHERE id=$1`, id, enabled)
+	if d.isBuiltinAssetRule(id) {
+		return ErrBuiltinAssetRule
+	}
+	_, err := d.Exec(`UPDATE asset_intercept_rules SET enabled=$2 WHERE id=$1 AND builtin=false`, id, enabled)
 	return err
+}
+
+// isBuiltinAssetRule reports whether id is a built-in rule. A failed read is
+// treated as built-in, so the refusal fails closed.
+func (d *DB) isBuiltinAssetRule(id int64) bool {
+	var builtin bool
+	err := d.QueryRow(`SELECT builtin FROM asset_intercept_rules WHERE id=$1`, id).Scan(&builtin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	return err != nil || builtin
 }

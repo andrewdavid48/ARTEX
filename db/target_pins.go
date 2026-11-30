@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strconv"
 	"time"
@@ -550,4 +551,37 @@ func (d *DB) seedTargetGateExemptions() error {
 		return err
 	}
 	return d.SetSetting("target_gate_exempt_seed_v1", "done")
+}
+
+// AnyActiveTargetPin reports whether any task or conversation holds an active
+// pin that covers host and port: a pin on the host itself (on the port, or on
+// port 0), or, for an IP literal, an active CIDR pin that contains it. It is
+// the approval check of connections that carry no scope, such as those of the
+// recording proxy: a destination no human approved anywhere is never reached.
+func (d *DB) AnyActiveTargetPin(host string, port int) (bool, error) {
+	var ok bool
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM target_pins
+WHERE status='active' AND host=$1 AND port IN ($2, 0))`, host, port).Scan(&ok); err != nil || ok {
+		return ok, err
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false, nil
+	}
+	rows, err := d.Query(`SELECT host FROM target_pins
+WHERE status='active' AND port IN ($1, 0) AND host LIKE '%/%'`, port)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cidr string
+		if err := rows.Scan(&cidr); err != nil {
+			return false, err
+		}
+		if p, err := netip.ParsePrefix(cidr); err == nil && p.Contains(addr.Unmap()) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

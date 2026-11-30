@@ -108,6 +108,12 @@ func WithTargetScope(ctx context.Context, s TargetScope) context.Context {
 	return context.WithValue(ctx, targetScopeCtxKey{}, s)
 }
 
+// GateAlwaysOn is the Enabled of every target scope the server builds: the
+// target gate is always on for every task and conversation, so only
+// human-approved targets (pins) and exemptions are reachable. No stored flag,
+// setting or API call changes it.
+func GateAlwaysOn() bool { return true }
+
 // TargetScopeFromContext extracts the target-gate scope (ok is false if absent).
 func TargetScopeFromContext(ctx context.Context) (s TargetScope, ok bool) {
 	s, ok = ctx.Value(targetScopeCtxKey{}).(TargetScope)

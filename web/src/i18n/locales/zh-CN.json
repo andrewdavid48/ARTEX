@@ -2223,7 +2223,6 @@
   "Superseded": "已替代",
   "Supplementary verification": "补充验证",
   "Supporting evidence": "辅助证据",
-  "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites": "支持域名 / IP / URL 的精确与模糊匹配，以及 CIDR 网段；内置政府（.gov / .gov.cn）和教育（.edu / .edu.cn）站点的模糊阻止规则",
   "Sync assets into the store from external data sources": "从外部数据源同步资产入库",
   "Sync failed: {error}": "同步失败：{error}",
   "Sync finished; {count} assets ingested in total": "同步完成，共入库 {count} 个资产",
@@ -2816,5 +2815,7 @@
   "Last used": "最近使用",
   "Revoke": "吊销",
   "Revoke {name}?": "吊销 {name}？",
-  "Clients using this token lose access at once. This cannot be undone; create a new token to restore access.": "使用此令牌的客户端会立即失去访问权限。此操作无法撤销；如需恢复访问，请创建新令牌。"
+  "Clients using this token lose access at once. This cannot be undone; create a new token to restore access.": "使用此令牌的客户端会立即失去访问权限。此操作无法撤销；如需恢复访问，请创建新令牌。",
+  "Government, military, education and intergovernmental domains (.gov, .mil, .edu, .int, gov.uk, gc.ca, ac.uk, europa.eu and more) are blocked in code and cannot be turned off. Rules below add to that list.": "政府、军事、教育和政府间组织域名（.gov、.mil、.edu、.int、gov.uk、gc.ca、ac.uk、europa.eu 等）在代码中被硬性拦截，无法关闭。下方规则在此基础上追加。",
+  "Locked": "已锁定"
 }

@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/Autumn-27/artex/protected"
 )
 
 // Matching/enforcement layer for asset interception rules. asset_intercept.go only
@@ -30,8 +32,27 @@ func AssetInterceptKindLabel(kind string) string {
 		return "URL (fuzzy)"
 	case "cidr":
 		return "CIDR range"
+	case ProtectedRuleKind:
+		return "Protected domain (hardcoded)"
 	}
 	return kind
+}
+
+// ProtectedRuleKind is the kind of the synthetic rule MatchAssetInterceptRules
+// returns when a candidate is on the hardcoded protected-domain list
+// (package protected). It is never stored and cannot be disabled.
+const ProtectedRuleKind = "protected_domain"
+
+// matchProtected checks every domain candidate and the host of every URL
+// candidate against the hardcoded protected-domain list.
+func matchProtected(domains, urls []string) (AssetInterceptRule, string, bool) {
+	for _, d := range append(append([]string(nil), domains...), urls...) {
+		if hit, ok := protected.Match(d); ok {
+			return AssetInterceptRule{Enabled: true, Builtin: true, Kind: ProtectedRuleKind,
+				Pattern: hit.Suffix, Note: "hardcoded " + hit.Class + " domain; government, military, education and intergovernmental targets are never allowed"}, d, true
+		}
+	}
+	return AssetInterceptRule{}, "", false
 }
 
 // Reason returns a readable hit reason, e.g.: Matched asset interception rule [Domain (fuzzy): .gov.cn] (note).
@@ -112,7 +133,14 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 // MatchAssetInterceptRules returns the first enabled rule matching the given
 // domain/IP/URL candidates, plus the concrete matched value.
 // Used by insert_assets to match raw input (assetInputItem not yet persisted).
+//
+// The hardcoded protected-domain list is checked first and always, whatever
+// rules are passed: it is the one block no rule set, setting or caller can
+// leave out.
 func MatchAssetInterceptRules(rules []AssetInterceptRule, domains, ips, urls []string) (AssetInterceptRule, string, bool) {
+	if r, v, ok := matchProtected(domains, urls); ok {
+		return r, v, true
+	}
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
@@ -248,10 +276,8 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 		blockRules = append(blockRules, tb...)
 		allowRules = ta
 	}
-	// No interception rules and no enabled allow rules → nothing to decide, allow all.
-	if len(blockRules) == 0 && !hasEnabledRule(allowRules) {
-		return nil, nil
-	}
+	// No early return on an empty rule set: the hardcoded protected-domain list
+	// applies to every asset (MatchAssetInterceptRules).
 	assets, err := s.GetByIDs(ids)
 	if err != nil {
 		return nil, err

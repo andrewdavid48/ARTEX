@@ -139,8 +139,12 @@ var replayDropped = map[string]bool{
 }
 
 // replayRecorded reports whether the proxy records a request to scheme://host:
-// plain http is always intercepted, https is unless the host is in passthrough.
+// nothing while capture is off; otherwise plain http is always intercepted, and
+// https is unless the host is in passthrough.
 func (t *Traffic) replayRecorded(scheme, host string) bool {
+	if !t.capturing() {
+		return false
+	}
 	if scheme != "https" {
 		return true
 	}

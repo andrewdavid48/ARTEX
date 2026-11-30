@@ -115,39 +115,33 @@ func openTargetRow(t *testing.T, pg *db.DB, scope db.TargetScopeRef, host string
 	return id
 }
 
-// The flag is read on every tool call: a switch through the API is seen by a
-// scope that was handed out before it.
-func TestTargetGateLiveSwitch(t *testing.T) {
+// The gate is always on: a new task's scope reports it on, the API shows it on,
+// and a request to turn it off is refused.
+func TestTargetGateAlwaysOnOverHTTP(t *testing.T) {
 	g := newGateServer(t)
 	task := g.newTask(t, db.TaskCreateOptions{})
 	scope := task.targetScope(intercept.DefaultTargetWaitBound)
-	if scope.Enabled == nil || scope.Enabled() {
-		t.Fatal("a new task must have the gate off")
+	if scope.Enabled == nil || !scope.Enabled() {
+		t.Fatal("a new task must have the gate on")
 	}
 	if scope.Interceptor != g.m.interceptor {
 		t.Fatal("the task scope does not carry the manager's interceptor")
 	}
-	if code, body := g.do(t, "GET", "/api/tasks/"+task.ID, ""); code != 200 || body["target_gate"] != false {
-		t.Fatalf("task detail: %d %v, want target_gate false", code, body)
+	if code, body := g.do(t, "GET", "/api/tasks/"+task.ID, ""); code != 200 || body["target_gate"] != true {
+		t.Fatalf("task detail: %d %v, want target_gate true", code, body)
 	}
-
-	code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":true}`)
-	if code != 200 || body["target_gate"] != true {
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
 		t.Fatalf("switch on: %d %v", code, body)
 	}
-	if !scope.Enabled() {
-		t.Fatal("the scope handed out before the switch still reports the gate off")
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"name":"renamed"}`); code != 200 || body["target_gate"] != true || !scope.Enabled() {
+		t.Fatalf("rename: %d %v, want the gate still on", code, body)
+	}
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "always on") || !scope.Enabled() {
+		t.Fatalf("switch off: %d %v enabled=%v, want 400 and the gate still on", code, body, scope.Enabled())
 	}
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
 	if stored, err := g.m.pg.GetTask(id); err != nil || stored == nil || !stored.TargetGate {
 		t.Fatalf("stored task = %+v, %v; want the gate on", stored, err)
-	}
-	// Another metadata patch leaves the flag alone.
-	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"name":"renamed"}`); code != 200 || body["target_gate"] != true || !scope.Enabled() {
-		t.Fatalf("rename: %d %v, want the gate still on", code, body)
-	}
-	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 200 || body["target_gate"] != false || scope.Enabled() {
-		t.Fatalf("switch off: %d %v enabled=%v", code, body, scope.Enabled())
 	}
 	if code, body := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{}`); code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "target_gate") {
 		t.Fatalf("empty patch: %d %v, want 400 naming target_gate", code, body)
@@ -156,8 +150,8 @@ func TestTargetGateLiveSwitch(t *testing.T) {
 
 const gateTestGoal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
 
-// The flag is set on the existing create path. Omitted means off, and a task
-// loaded from the database keeps what was stored.
+// Whatever the create request says, the task has the gate on, and so does a
+// task loaded from the database.
 func TestCreateTaskAcceptsTargetGate(t *testing.T) {
 	g := newGateServer(t)
 	for _, tc := range []struct {
@@ -165,8 +159,8 @@ func TestCreateTaskAcceptsTargetGate(t *testing.T) {
 		want  bool
 	}{
 		{`,"target_gate":true`, true},
-		{`,"target_gate":false`, false},
-		{``, false},
+		{`,"target_gate":false`, true},
+		{``, true},
 	} {
 		code, body := g.do(t, "POST", "/api/tasks", `{"description":"gate create","goal":"`+gateTestGoal+`"`+tc.field+`}`)
 		id, _ := body["id"].(string)
@@ -229,8 +223,9 @@ func (g *gateServer) checkSpawnedChild(t *testing.T, childID string, gate bool, 
 
 // A task spawned through spawn_task takes the target gate of the calling scope
 // (D23) and, from a gated task, that task's block rules (D24). It never takes
-// pins or allow rules, and parent_ref plays no part. A gate-off caller and a
-// call with no scope create the child as before: gate off, no rules.
+// pins or allow rules, and parent_ref plays no part. Every task scope is gated
+// (intercept.GateAlwaysOn), and a call with no scope still creates a gated
+// child, without rules.
 func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	g := newGateServer(t)
 	on := true
@@ -241,8 +236,8 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	}
 	gated := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, InterceptRules: parentRules})
 	open := g.newTask(t, db.TaskCreateOptions{InterceptRules: parentRules})
-	if !gated.targetScope(0).Enabled() || open.targetScope(0).Enabled() {
-		t.Fatal("control: one parent gated, the other not")
+	if !gated.targetScope(0).Enabled() || !open.targetScope(0).Enabled() {
+		t.Fatal("control: every task scope is gated")
 	}
 	// The gated parent holds one pin, which no child may get.
 	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
@@ -273,9 +268,9 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 		{"gated task", scoped(gated.targetScope(intercept.DefaultTargetWaitBound)), "", true, blockOnly},
 		{"gated task, parent_ref names a gate-off task", scoped(gated.targetScope(0)), open.ID, true, blockOnly},
 		{"gated conversation", scoped(gatedChat), "", true, nil},
-		{"gate-off task", scoped(open.targetScope(0)), "", false, nil},
-		{"gate-off task, parent_ref names a gated task", scoped(open.targetScope(0)), gated.ID, false, nil},
-		{"no scope, parent_ref names a gated task", context.Background(), gated.ID, false, nil},
+		{"task created without the option", scoped(open.targetScope(0)), "", true, blockOnly},
+		{"task created without the option, parent_ref names another task", scoped(open.targetScope(0)), gated.ID, true, blockOnly},
+		{"no scope, parent_ref names a task", context.Background(), gated.ID, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"description": "spawned child", "goal": gateTestGoal}
@@ -367,15 +362,14 @@ func TestSpawnTaskSeesCallerScopeThroughHarness(t *testing.T) {
 				t.Fatal("the model's spawn_task call created no task")
 			}
 			g.cleanupTask(t, childID)
-			g.checkSpawnedChild(t, childID, gate, nil)
+			// The conversation's stored flag plays no part: the gate is always on.
+			g.checkSpawnedChild(t, childID, true, nil)
 		})
 	}
 }
 
-// A conversation started by a trigger of a gated task is gated (D25): a single
-// fire, a by-task merge, and a merge across tasks of which one is gated. A fire
-// of a gate-off task, or with no task, starts it gate off as before. The flag is
-// copied, never pins.
+// A conversation started by a trigger is gated, whatever task fired it or none
+// (the gate is always on). It never takes pins.
 func TestTriggeredConversationInheritsGate(t *testing.T) {
 	g := newGateServer(t)
 	g.s.cfgMu.Lock()
@@ -430,9 +424,9 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 		{"gated task", "none", []int64{gatedID}, true},
 		{"gated task, merged by task", "by_task", []int64{gatedID, gatedID}, true},
 		{"merge across tasks, gated second", "all", []int64{openID, gatedID}, true},
-		{"gate-off task", "none", []int64{openID}, false},
-		{"gate-off task, merged by task", "by_task", []int64{openID, openID}, false},
-		{"no task", "none", []int64{0}, false},
+		{"task created without the option", "none", []int64{openID}, true},
+		{"task created without the option, merged by task", "by_task", []int64{openID, openID}, true},
+		{"no task", "none", []int64{0}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := trigger(t, tc.mode, tc.tasks...)
@@ -446,8 +440,8 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 	}
 }
 
-// The conversation flag is set on create and on patch, and the turn that starts
-// after a switch runs with the new value.
+// A conversation's turns always run with the gate on: created without the flag
+// or with it, and a request to turn it off is refused.
 func TestConversationTargetGateOverHTTP(t *testing.T) {
 	g := newGateServer(t)
 	turnScope := func(id int64) intercept.TargetScope {
@@ -480,9 +474,9 @@ func TestConversationTargetGateOverHTTP(t *testing.T) {
 		return int64(id)
 	}
 
-	plain := create(`{"agent_key":"auto","title":"gate off"}`)
-	if scope := turnScope(plain); scope.Enabled() {
-		t.Fatal("a conversation created without the flag runs with the gate on")
+	plain := create(`{"agent_key":"auto","title":"no flag"}`)
+	if scope := turnScope(plain); !scope.Enabled() {
+		t.Fatal("a conversation created without the flag runs with the gate off")
 	}
 	gated := create(`{"agent_key":"auto","title":"gate on","target_gate":true}`)
 	scope := turnScope(gated)
@@ -490,11 +484,11 @@ func TestConversationTargetGateOverHTTP(t *testing.T) {
 		t.Fatalf("gated conversation: enabled=%v, want the gate on and the manager's interceptor", scope.Enabled())
 	}
 	path := "/api/conversations/" + strconv.FormatInt(gated, 10)
-	if code, out := g.do(t, "PATCH", path, `{"target_gate":false}`); code != 200 || out["target_gate"] != false {
-		t.Fatalf("switch off: %d %v", code, out)
+	if code, out := g.do(t, "PATCH", path, `{"target_gate":false}`); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "always on") {
+		t.Fatalf("switch off: %d %v, want 400", code, out)
 	}
-	if turnScope(gated).Enabled() {
-		t.Fatal("the turn after the switch still runs with the gate on")
+	if !turnScope(gated).Enabled() {
+		t.Fatal("the turn after a refused switch runs with the gate off")
 	}
 	if code, out := g.do(t, "PATCH", path, `{"title":"renamed","target_gate":true}`); code != 200 || out["target_gate"] != true || out["title"] != "renamed" {
 		t.Fatalf("switch on with a rename: %d %v", code, out)

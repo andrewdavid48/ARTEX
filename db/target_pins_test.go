@@ -146,8 +146,8 @@ AND contype IN ('c','f','p','u') ORDER BY 1`,
 		t.Fatalf("schema changed on the second application:\n--- first\n%s--- second\n%s", first, second)
 	}
 	for _, want := range []string{
-		"tasks.target_gate boolean null=NO default=false",
-		"conversations.target_gate boolean null=NO default=false",
+		"tasks.target_gate boolean null=NO default=true",
+		"conversations.target_gate boolean null=NO default=true",
 		"intercept_pending.target_key text null=YES default=",
 		"target_pins.name_only_effective boolean null=NO default=false",
 		"target_gate_exemption_log.digest text",
@@ -747,23 +747,25 @@ func TestConversationBatchDeleteRevokesOnlyDeletedIds(t *testing.T) {
 	}
 }
 
-func TestTaskTargetGateDefaultsOff(t *testing.T) {
+// The target gate is always on: a task or conversation created without the
+// option, or with it false, has the gate on.
+func TestTaskTargetGateAlwaysOn(t *testing.T) {
 	d := openTargetDB(t)
 	task := targetTask(t, d, TaskCreateOptions{})
-	if task.TargetGate {
-		t.Fatal("a task created without the option has the gate on")
+	if !task.TargetGate {
+		t.Fatal("a task created without the option has the gate off")
 	}
 	got, err := d.GetTask(task.ID)
-	if err != nil || got == nil || got.TargetGate {
-		t.Fatalf("stored task = %+v, %v; want the gate off", got, err)
+	if err != nil || got == nil || !got.TargetGate {
+		t.Fatalf("stored task = %+v, %v; want the gate on", got, err)
 	}
 	off := false
-	if explicit := targetTask(t, d, TaskCreateOptions{TargetGate: &off}); explicit.TargetGate {
-		t.Fatal("a task created with the option false has the gate on")
+	if explicit := targetTask(t, d, TaskCreateOptions{TargetGate: &off}); !explicit.TargetGate {
+		t.Fatal("a task created with the option false has the gate off")
 	}
 	c := targetConversation(t, d)
-	if c.TargetGate {
-		t.Fatal("a conversation created without the flag has the gate on")
+	if !c.TargetGate {
+		t.Fatal("a conversation created without the flag has the gate off")
 	}
 }
 
@@ -782,8 +784,8 @@ func TestTaskTargetGatePatchRoundTrip(t *testing.T) {
 	if got, err := d.UpdateTask(task.ID, TaskPatch{Name: &name}); err != nil || got == nil || !got.TargetGate || got.Name != name {
 		t.Fatalf("after a name patch = %+v, %v; want the gate still on", got, err)
 	}
-	if got, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &off}); err != nil || got == nil || got.TargetGate || got.Name != name {
-		t.Fatalf("after switching off = %+v, %v", got, err)
+	if _, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &off}); !errors.Is(err, ErrTargetGateAlwaysOn) {
+		t.Fatalf("switching off: %v, want ErrTargetGateAlwaysOn", err)
 	}
 	if got, err := d.UpdateTask(task.ID, TaskPatch{TargetGate: &on}); err != nil || got == nil || !got.TargetGate {
 		t.Fatalf("after switching on = %+v, %v", got, err)
@@ -816,8 +818,8 @@ func TestConversationTargetGateRoundTrip(t *testing.T) {
 	if got, err := d.UpdateConversation(c.ID, ConversationPatch{Title: &title}); err != nil || got == nil || !got.TargetGate || got.Title != title {
 		t.Fatalf("after a title patch = %+v, %v; want the gate still on", got, err)
 	}
-	if got, err := d.UpdateConversation(c.ID, ConversationPatch{TargetGate: &off}); err != nil || got == nil || got.TargetGate || got.Title != title {
-		t.Fatalf("after switching off = %+v, %v", got, err)
+	if _, err := d.UpdateConversation(c.ID, ConversationPatch{TargetGate: &off}); !errors.Is(err, ErrTargetGateAlwaysOn) {
+		t.Fatalf("switching off: %v, want ErrTargetGateAlwaysOn", err)
 	}
 	if got, err := d.UpdateConversation(c.ID, ConversationPatch{TargetGate: &on}); err != nil || got == nil || !got.TargetGate {
 		t.Fatalf("after switching on = %+v, %v", got, err)
@@ -833,8 +835,7 @@ func TestConversationTargetGateRoundTrip(t *testing.T) {
 	}
 }
 
-// A retest conversation takes the flag of the finding's task and none of its
-// pins.
+// A retest conversation has the gate on (always) and none of the task's pins.
 func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 	d := openTargetDB(t)
 	on := true
@@ -844,7 +845,7 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 		want bool
 	}{
 		{"gate on", TaskCreateOptions{TargetGate: &on}, true},
-		{"gate off", TaskCreateOptions{}, false},
+		{"task created without the option", TaskCreateOptions{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := targetTask(t, d, tc.opts)
@@ -872,7 +873,7 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 			}
 		})
 	}
-	// A finding without a task: the gate is off.
+	// A finding without a task: the gate is still on.
 	fid, err := d.AddFinding(0, 0, "retest-gate", "orphan finding", "high", "summary", "evidence", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -881,8 +882,8 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 		_, _ = d.Exec(`DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM finding_retests WHERE finding_id=$1)`, fid)
 		_, _ = d.DeleteFinding(fid)
 	})
-	if _, conv, _, err := d.CreateFindingRetest(t.Context(), fid, ""); err != nil || conv == nil || conv.TargetGate {
-		t.Fatalf("retest of a finding without a task: conv=%+v err=%v; want the gate off", conv, err)
+	if _, conv, _, err := d.CreateFindingRetest(t.Context(), fid, ""); err != nil || conv == nil || !conv.TargetGate {
+		t.Fatalf("retest of a finding without a task: conv=%+v err=%v; want the gate on", conv, err)
 	}
 }
 

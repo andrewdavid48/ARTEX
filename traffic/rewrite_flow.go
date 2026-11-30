@@ -493,6 +493,11 @@ func (s *sink) Request(f *mproxy.Flow) {
 	if res.Changed {
 		r := f.Request
 		r.Method, r.URL, r.Header, r.Body = res.Request.Method, res.Request.URL, res.Request.Header, res.Request.Body
+		// A rule that moves the request to another destination is checked
+		// again: the upstream gate saw the destination before the rewrite.
+		if err := s.t.checkEgressURL(r.URL, ""); err != nil {
+			f.Response = egressRefusal(err)
+		}
 	}
 }
 

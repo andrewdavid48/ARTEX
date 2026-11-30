@@ -41,7 +41,17 @@ func assessmentTaskContext(t *testing.T, id, reference string, origins ...string
 	if err := json.Unmarshal(raw, &identity); err != nil {
 		t.Fatal(err)
 	}
-	return gatedCtx(&Task{ID: id, assessmentIdentity: identity}, 0)
+	return ungatedTaskCtx(&Task{ID: id, assessmentIdentity: identity})
+}
+
+// ungatedTaskCtx is a task context whose scope has the target gate turned off.
+// The server always builds scopes with the gate on (intercept.GateAlwaysOn);
+// these tests cover User-Agent labelling, not the gate, and use bare test
+// servers no pin covers, so they turn it off in the test scope only.
+func ungatedTaskCtx(task *Task) context.Context {
+	scope := task.targetScope(0)
+	scope.Enabled = func() bool { return false }
+	return intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), task.ID, "worker", nil), scope)
 }
 
 func TestAssessmentHTTPToolUserAgent(t *testing.T) {
@@ -62,7 +72,7 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 
 	tagged := assessmentTaskContext(t, "42", "FS-17", srv.URL)
 	base := assessmentTaskContext(t, "43", "", srv.URL)
-	untagged := gatedCtx(&Task{ID: "44"}, 0)
+	untagged := ungatedTaskCtx(&Task{ID: "44"})
 	conversation := intercept.WithTargetScope(context.Background(), intercept.TargetScope{ConversationID: 42})
 	for _, tc := range []struct {
 		name    string

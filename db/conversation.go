@@ -76,6 +76,7 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
 	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate)
+	c.TargetGate = true // always on; see ErrTargetGateAlwaysOn
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -92,6 +93,7 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 // CreateConversationGated is CreateConversation with the target-gate opt-in set
 // at creation.
 func (d *DB) CreateConversationGated(agentKey, title string, llmProfileID *int64, targetGate bool) (*Conversation, error) {
+	targetGate = true // the target gate is always on; see ErrTargetGateAlwaysOn
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -182,6 +184,9 @@ func (d *DB) GetConversation(id int64) (*Conversation, error) {
 // UpdateConversation applies a partial title/pin/target-gate mutation and returns the updated
 // row. Pinning an already-pinned conversation preserves its original pin order.
 func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversation, error) {
+	if patch.TargetGate != nil && !*patch.TargetGate {
+		return nil, ErrTargetGateAlwaysOn
+	}
 	c, err := scanConv(d.QueryRow(`UPDATE conversations SET
 	title = CASE WHEN $2::boolean THEN $3 ELSE title END,
 	pinned_at = CASE

@@ -258,7 +258,8 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	t.TargetGate = opts.TargetGate != nil && *opts.TargetGate
+	// The target gate is always on; opts.TargetGate is kept for API compatibility.
+	t.TargetGate = true
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
@@ -385,6 +386,7 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate); err != nil {
 		return nil, err
 	}
+	t.TargetGate = true // always on; see ErrTargetGateAlwaysOn
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
 }
@@ -422,6 +424,10 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`)
 	return out, nil
 }
 
+// ErrTargetGateAlwaysOn refuses a request to turn the target gate off. The gate
+// is always on for every task and conversation (intercept.WithTargetScope).
+var ErrTargetGateAlwaysOn = errors.New("the target gate is always on and cannot be turned off")
+
 // TaskPatch updates task list metadata without changing execution state.
 type TaskPatch struct {
 	Name   *string
@@ -435,6 +441,9 @@ type TaskPatch struct {
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
+	if patch.TargetGate != nil && !*patch.TargetGate {
+		return nil, ErrTargetGateAlwaysOn
+	}
 	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE

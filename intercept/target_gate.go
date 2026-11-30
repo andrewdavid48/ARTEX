@@ -133,7 +133,8 @@ type checkedTarget struct {
 	ips        []string // resolved addresses; the literal itself for an IP or a CIDR
 	resolver   string
 	resolvedAt time.Time
-	err        error // the name did not resolve
+	err        error  // the name did not resolve
+	cname      string // the canonical name the host aliases to, when it differs
 	exemptVoid bool
 	cover      string // what let the target pass; empty when nothing did
 }
@@ -300,6 +301,9 @@ func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
 	ct.resolver = c.i.resolve.name()
 	res, err := c.i.resolve.lookup(c.ctx, ct.Host, fresh)
 	ct.ips, ct.resolvedAt, ct.err = res.ips, res.at, err
+	if ct.cname == "" {
+		ct.cname = c.i.resolve.canonicalName(c.ctx, ct.Host)
+	}
 }
 
 func (c *targetCheck) resolveFailure(ct *checkedTarget) string {
@@ -370,6 +374,9 @@ func blockRule(rules []db.AssetInterceptRule, ct *checkedTarget) (db.AssetInterc
 	switch ct.Kind {
 	case TargetDomain:
 		domains = []string{ct.Host}
+		if ct.cname != "" {
+			domains = append(domains, ct.cname)
+		}
 	case TargetCIDR:
 		if p, err := netip.ParsePrefix(ct.Host); err == nil {
 			ips = []string{ct.Host, p.Addr().String()}

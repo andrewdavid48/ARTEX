@@ -36,11 +36,19 @@ func TestMatchAssetInterceptRules(t *testing.T) {
 			nil, nil, []string{"https://a.gov.cn/login"}, true, "https://a.gov.cn/login"},
 		{"fuzzy URL hits path", []AssetInterceptRule{rule("fuzzy_url", "/admin", true)},
 			nil, nil, []string{"https://x.com/admin/panel"}, true, "https://x.com/admin/panel"},
-		{"disabled rule does not hit", []AssetInterceptRule{rule("fuzzy_domain", ".gov.cn", false)},
-			[]string{"www.gov.cn"}, nil, nil, false, ""},
-		{"no rules no hit", nil, []string{"www.gov.cn"}, nil, nil, false, ""},
+		{"disabled rule does not hit", []AssetInterceptRule{rule("fuzzy_domain", ".example.cn", false)},
+			[]string{"www.example.cn"}, nil, nil, false, ""},
+		{"no rules no hit", nil, []string{"www.example.cn"}, nil, nil, false, ""},
 		{"empty pattern no hit", []AssetInterceptRule{rule("fuzzy_domain", "  ", true)},
-			[]string{"www.gov.cn"}, nil, nil, false, ""},
+			[]string{"www.example.cn"}, nil, nil, false, ""},
+		// The hardcoded protected-domain list hits with no rule, a disabled
+		// rule, or a rule set that does not cover it.
+		{"protected domain, no rules", nil, []string{"www.gov.cn"}, nil, nil, true, "www.gov.cn"},
+		{"protected domain, disabled rule", []AssetInterceptRule{rule("fuzzy_domain", ".gov.cn", false)},
+			[]string{"www.gov.cn"}, nil, nil, true, "www.gov.cn"},
+		{"protected domain via URL host", nil, nil, nil, []string{"https://www.gov.uk/x"}, true, "https://www.gov.uk/x"},
+		{"protected military domain", nil, []string{"army.mil"}, nil, nil, true, "army.mil"},
+		{"look-alike is not protected", nil, []string{"x.government.com"}, nil, nil, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

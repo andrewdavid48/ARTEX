@@ -35,6 +35,20 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
 	}
+	// Each request is checked on its own destination, not only the connection
+	// that carries it: go-mitmproxy reuses one upstream connection for every
+	// plain-HTTP request of a client keep-alive connection, whatever host the
+	// later requests name. A refused request is answered here and never sent.
+	if s.t != nil {
+		hostHeader := ""
+		if raw := f.Request.Raw(); raw != nil {
+			hostHeader = raw.Host
+		}
+		if err := s.t.checkEgressURL(f.Request.URL, hostHeader); err != nil {
+			f.Response = egressRefusal(err)
+			return
+		}
+	}
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}

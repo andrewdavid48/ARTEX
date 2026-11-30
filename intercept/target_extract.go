@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/protected"
 )
 
 // executeExtraTool is the tool that runs a deferred tool (every MCP tool, and
@@ -84,6 +86,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 		return targetList{}
 	}
 	var out targetList
+	text := string(input)
 	switch toolName {
 	case "WebFetch":
 		u := declaredFields(input).URL
@@ -92,11 +95,20 @@ func extractDeclared(toolName string, input []byte) targetList {
 			out.urls = append(out.urls, strings.TrimSpace(u))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		text = declaredFields(input).Command
+		out.scan(text)
 	case "shell_send":
-		out.scan(declaredFields(input).Text)
+		text = declaredFields(input).Text
+		out.scan(text)
 	default:
 		out.scanStrings(input)
+	}
+	// A bare host name is not a target in the rules above (x.py is a valid host
+	// name), so `nmap foo.gov` would declare nothing. A name on the hardcoded
+	// protected-domain list is the exception: anywhere in the call it becomes a
+	// declared target, and the gate blocks it.
+	if hit, ok := protected.FindInText(text); ok {
+		out.add(Target{Kind: TargetDomain, Host: hit.Host})
 	}
 	return out
 }

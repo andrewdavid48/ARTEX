@@ -229,8 +229,8 @@ func TestInterceptDecideRefusesEmptyPinOverHTTP(t *testing.T) {
 }
 
 // The hooks of a task run the gate with the task's own scope: the worker
-// guard and the target-only guard of the planner and the main agent. The flag
-// is the task's, read on every call.
+// guard and the target-only guard of the planner and the main agent. The gate
+// is always on.
 func TestTaskGuardsRunTargetGate(t *testing.T) {
 	g := newGateServer(t)
 	task := g.newTask(t, db.TaskCreateOptions{})
@@ -255,22 +255,10 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		return block, msg
 	}
 
-	// Gate off, the default: both guards pass the call and write nothing.
-	for name, hooks := range map[string]interface {
-		PreToolUse(context.Context, string, []byte) (bool, string, []byte)
-	}{"worker": task.Guard.Hooks(), "planner": task.TargetGuard.Hooks()} {
-		if block, msg := hook(hooks, ctxOf(name, 0)); block {
-			t.Fatalf("gate off, %s: blocked: %s", name, msg)
-		}
-	}
-	if n := targetRows(); n != 0 {
-		t.Fatalf("gate off: %d target rows, want none", n)
-	}
-
-	// Gate on through the API: the next call of each guard is stopped. With
+	// The gate is always on: the first call of each guard is stopped. With
 	// wait bound 0 it does not wait, and the one request stays open.
-	if code, _ := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":true}`); code != 200 {
-		t.Fatalf("switch the gate on: %d", code)
+	if n := targetRows(); n != 0 {
+		t.Fatalf("%d target rows before any call, want none", n)
 	}
 	for _, c := range []struct {
 		name  string
@@ -322,13 +310,13 @@ WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.I
 	if n := len(task.TargetGuard.Audit()); n != ring {
 		t.Fatalf("a passing planner call added %d entries to the ring", n-ring)
 	}
-	// Gate off again: the gate is out of the way at once.
-	if code, _ := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 200 {
-		t.Fatal("switch the gate off")
+	// The gate cannot be switched off: the request is refused and an
+	// unapproved target is still stopped.
+	if code, _ := g.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 400 {
+		t.Fatalf("switch the gate off: %d, want 400", code)
 	}
-	rows := targetRows()
-	if block, _, _ := task.Guard.Hooks().PreToolUse(ctxOf("worker", 0), "WebFetch", []byte(`{"url":"http://198.51.100.200/"}`)); block || targetRows() != rows {
-		t.Fatalf("gate off again: block=%v, %d new target rows", block, targetRows()-rows)
+	if block, _, _ := task.Guard.Hooks().PreToolUse(ctxOf("worker", 0), "WebFetch", []byte(`{"url":"http://198.51.100.200/"}`)); !block {
+		t.Fatal("after a refused switch, an unapproved target passed")
 	}
 }
 

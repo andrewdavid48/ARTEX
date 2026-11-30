@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,6 +43,41 @@ func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func (systemResolver) LookupCNAME(ctx context.Context, host string) (string, error) {
+	return net.DefaultResolver.LookupCNAME(ctx, host)
+}
+
+// CNAMEResolver is an optional Resolver extension: the canonical name a host
+// aliases to. The gate checks that name against the block rules too, so an
+// alias in a customer zone that points into a protected domain is blocked.
+type CNAMEResolver interface {
+	LookupCNAME(ctx context.Context, host string) (string, error)
+}
+
+// canonicalName returns the canonical name of host when the resolver can look
+// it up and it differs from host; "" otherwise. Best effort: a failed lookup
+// returns "" and the name is judged on its own.
+func (c *resolveCache) canonicalName(ctx context.Context, host string) string {
+	c.mu.Lock()
+	r := c.resolver
+	c.mu.Unlock()
+	cr, ok := r.(CNAMEResolver)
+	if !ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	name, err := cr.LookupCNAME(ctx, host)
+	if err != nil {
+		return ""
+	}
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	if name == host {
+		return ""
+	}
+	return name
 }
 
 const (
