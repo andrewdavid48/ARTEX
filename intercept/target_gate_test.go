@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -848,6 +849,21 @@ func TestStoredExemptionOnIPLiteral(t *testing.T) {
 		if _, _, err := g.ic.SetExemptions([]db.TargetExemption{{Host: "pypi.org", Port: 443}, bad}, "ARTEX"); !errors.Is(err, ErrInvalidExemption) {
 			t.Errorf("SetExemptions(%+v) = %v, want it refused", bad, err)
 		}
+	}
+}
+
+// An IP address may be exempt on every port (port 0), and covers a target that
+// names it without a port; a name may not.
+func TestStoredExemptionEveryPort(t *testing.T) {
+	g := newGate(t)
+	g.store.exempt = []db.TargetExemption{{Host: "1.1.1.1", Port: 0}}
+	in, _ := json.Marshal(map[string]string{"command": "dig +short TXT example.com @1.1.1.1"})
+	if reqs, res := g.ic.CheckTargets(context.Background(), g.scope, "Bash", in); res.Code != "" || len(reqs) != 0 {
+		t.Errorf("dig @1.1.1.1 with 1.1.1.1 exempt on every port: reqs=%v res=%+v, want it to pass", reqs, res)
+	}
+	in, _ = json.Marshal(map[string]string{"command": "nc 8.8.8.8 53"})
+	if reqs, _ := g.ic.CheckTargets(context.Background(), g.scope, "Bash", in); len(reqs) != 1 {
+		t.Errorf("an address that is not exempt: %d requests, want 1", len(reqs))
 	}
 }
 

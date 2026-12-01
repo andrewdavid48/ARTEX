@@ -226,7 +226,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			uses = append(uses, func() { c.exemptUsed(ct, ex.digest) })
 			continue
 		}
-		if ex.stored[key] {
+		if ex.stored[key] || ex.stored[db.TargetKey(ct.Host, 0)] {
 			if exemptionHolds(ct) {
 				ct.cover = coverStored
 				uses = append(uses, func() { c.exemptUsed(ct, ex.digest) })

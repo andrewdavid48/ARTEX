@@ -111,7 +111,9 @@ func (i *Interceptor) Exemptions() ([]db.TargetExemption, string, error) {
 // SetExemptions validates list and stores it as the exemption list; the change
 // is appended to the exemption log with changedBy. An entry is an exact host
 // and port: a name or an IP literal, no wildcard, no suffix, no CIDR, and a
-// port between 1 and 65535. It returns the list as stored (hosts normalised,
+// port between 1 and 65535. An IP address may also take port 0, every port of
+// the address (as for a pin): a command that names an address without a port
+// (dig @1.1.1.1) declares port 0. It returns the list as stored (hosts normalised,
 // duplicates dropped) and its digest.
 func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string) ([]db.TargetExemption, string, error) {
 	out := []db.TargetExemption{}
@@ -121,7 +123,9 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 		switch {
 		case !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host):
 			return nil, "", fmt.Errorf("%w: %q is not an exact host name or IP address", ErrInvalidExemption, e.Host)
-		case e.Port < 1 || e.Port > 65535:
+		case e.Port == 0 && kind != TargetIP:
+			return nil, "", fmt.Errorf("%w: %s needs a port between 1 and 65535 (port 0, every port, is for IP addresses only)", ErrInvalidExemption, host)
+		case e.Port < 0 || e.Port > 65535:
 			return nil, "", fmt.Errorf("%w: %s needs a port between 1 and 65535, got %d", ErrInvalidExemption, host, e.Port)
 		}
 		if err := ValidateExemptionHost(host); err != nil {
