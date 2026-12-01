@@ -140,15 +140,20 @@ func (d *DB) ListTargetPins(scope TargetScopeRef) ([]*TargetPin, error) {
 WHERE `+targetPinScope+` ORDER BY id DESC`, scope.TaskID, scope.ConversationID)
 }
 
-// RevokeTargetPin revokes one active pin of scope on behalf of the operator and
-// returns the pin as it is afterwards (nil when scope has no such pin). Revoking
-// a pin that is no longer active changes nothing.
+// RevokeTargetPin revokes one active pin of scope on behalf of the operator,
+// with every other active pin of the same host and port in any scope, and
+// returns the pin as it is afterwards (nil when scope has no such pin).
+// Revoking a pin that is no longer active changes nothing.
 func (d *DB) RevokeTargetPin(scope TargetScopeRef, pinID int64) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
-	if _, err := d.Exec(`UPDATE target_pins SET status='revoked', revoked_at=now(), revoked_reason=$4
-WHERE `+targetPinScope+` AND id=$3 AND status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator); err != nil {
+	// An approval covers every session (ActiveTargetPinsAnyScope), so revoking
+	// it revokes every active pin of the same host and port, in any scope.
+	if _, err := d.Exec(`UPDATE target_pins t SET status='revoked', revoked_at=now(), revoked_reason=$4
+FROM target_pins p
+WHERE p.id=$3 AND COALESCE(p.task_id,0)=$1 AND COALESCE(p.conversation_id,0)=$2 AND p.status='active'
+  AND t.host=p.host AND t.port=p.port AND t.status='active'`, scope.TaskID, scope.ConversationID, pinID, TargetPinRevokedByOperator); err != nil {
 		return nil, err
 	}
 	p, err := scanTargetPin(d.QueryRow(`SELECT `+targetPinCols+` FROM target_pins

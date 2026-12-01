@@ -650,8 +650,10 @@ func TestTargetPinRoutes(t *testing.T) {
 			t.Fatalf("revoke of a foreign pin through %s: %d, want 404", tc.base, code)
 		}
 	}
-	if active, err := pg.ActiveTargetPins(taskRef(t, other), "app.example.com", 443); err != nil || len(active) != 1 {
-		t.Fatalf("the pin of the other task = %+v, %v; want still active", active, err)
+	// An approval covers every session, so revoking it revoked the same host
+	// and port in the other task too.
+	if active, err := pg.ActiveTargetPins(taskRef(t, other), "app.example.com", 443); err != nil || len(active) != 0 {
+		t.Fatalf("the pin of the other task = %+v, %v; want it revoked with the others", active, err)
 	}
 	for _, path := range []string{"/api/tasks/999999999/target-pins", "/api/conversations/999999999/target-pins"} {
 		if code, _ := g.do(t, "GET", path, ""); code != 404 {

@@ -1071,12 +1071,12 @@ func TestTargetGateConversationScope(t *testing.T) {
 	if block, msg := pre(guard, chat(true), "Bash", `{"command":"curl https://app.example.com/"}`); block {
 		t.Fatalf("pinned: blocked: %s", msg)
 	}
-	// The pin is the conversation's: the task of this test still has to ask.
+	// The pin is stored on the conversation, but an approval covers every
+	// session: the task of this test passes on it without a pin of its own.
 	if len(g.pins()) != 0 {
 		t.Fatalf("the task got pins: %+v", g.pins())
 	}
-	block, msg := pre(guard, g.ctx(true, 0), "WebFetch", fetchApp)
-	if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING") {
-		t.Fatalf("the task passed on the conversation's pin: block=%v msg=%q", block, msg)
+	if block, msg := pre(guard, g.ctx(true, 0), "WebFetch", fetchApp); block {
+		t.Fatalf("the task did not pass on the conversation's pin: %s", msg)
 	}
 }

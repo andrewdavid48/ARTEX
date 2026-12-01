@@ -292,10 +292,11 @@ func TestAllowRuleDoesNotSatisfyGate(t *testing.T) {
 	if reqs, out := ic.CheckTargets(context.Background(), scope, "WebFetch", fetchInput("https://other.example.com/")); out.Code != TargetRuleBlocked || len(reqs) != 0 {
 		t.Fatalf("task block rule: requests=%+v result=%+v", reqs, out)
 	}
-	// It is the task's rule: another task is not blocked by it.
+	// It is the task's rule: another task is not blocked by it, and the pin,
+	// which covers every session, lets it through.
 	other := taskScope(t, d, ic, time.Minute)
-	if reqs, out := ic.CheckTargets(context.Background(), other, "WebFetch", fetchInput("https://other.example.com/")); out.Code != "" || len(reqs) != 1 {
-		t.Fatalf("other task: requests=%+v result=%+v, want a request", reqs, out)
+	if reqs, out := ic.CheckTargets(context.Background(), other, "WebFetch", fetchInput("https://other.example.com/")); out.Code != "" || len(reqs) != 0 {
+		t.Fatalf("other task: requests=%+v result=%+v, want it to pass on the pin", reqs, out)
 	}
 	// A global block rule applies to every scope.
 	global, err := d.CreateAssetInterceptRule("exact_domain", "app.example.com", "target gate test", true)

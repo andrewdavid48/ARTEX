@@ -111,6 +111,10 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 			d := testDB(t)
 			t.Cleanup(func() { _ = d.Close() })
 			pair := newRedirectPair(t)
+			// The hop target is on loopback: no recorded asset may cover it.
+			if _, err := d.Exec(`DELETE FROM assets WHERE domain='127.0.0.1' OR ip='127.0.0.1'`); err != nil {
+				t.Fatal(err)
+			}
 			scope := gatedScope(t, d, f.taskID)
 			pinTarget(t, d, scope, pair.start)
 			ctx := intercept.WithTargetScope(t.Context(), scope)

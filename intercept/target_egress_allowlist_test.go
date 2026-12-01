@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"slices"
 	"testing"
@@ -58,5 +59,61 @@ func TestEgressAllowlist(t *testing.T) {
 		if slices.ContainsFunc(got, func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr(bad)) }) {
 			t.Errorf("%s is allowlisted", bad)
 		}
+	}
+}
+
+// assetStoreFake adds recorded assets to allPins.
+type assetStoreFake struct {
+	allPins
+	names, ips []string
+}
+
+func (s assetStoreFake) AssetHostKnown(host string) (bool, error) {
+	return slices.Contains(s.names, host) || slices.Contains(s.ips, host), nil
+}
+
+func (s assetStoreFake) ListAssetHosts() ([]string, []string, error) { return s.names, s.ips, nil }
+
+// A recorded asset passes the gate and the proxy without a pin and is on the
+// firewall allowlist; a protected name stays blocked even when it is an asset.
+func TestAssetsPassWithoutPin(t *testing.T) {
+	g := newGate(t)
+	g.ic.targets = assetStoreFake{allPins: allPins{egressStore{g.store}},
+		names: []string{"api.customer.example", "portal.agency.gov"}, ips: []string{"203.0.113.50"}}
+	g.res.set("api.customer.example", "203.0.113.40")
+	g.res.set("portal.agency.gov", "192.0.2.10")
+	g.res.set("other.example", "203.0.113.41")
+
+	in, _ := json.Marshal(map[string]string{"url": "https://api.customer.example/graphql"})
+	if reqs, res := g.ic.CheckTargets(context.Background(), g.scope, "WebFetch", in); res.Code != "" || len(reqs) != 0 {
+		t.Errorf("asset via the gate: reqs=%v res=%+v, want it to pass", reqs, res)
+	}
+	in, _ = json.Marshal(map[string]string{"command": "curl -s http://203.0.113.50/"})
+	if reqs, res := g.ic.CheckTargets(context.Background(), g.scope, "Bash", in); res.Code != "" || len(reqs) != 0 {
+		t.Errorf("IP asset via the gate: reqs=%v res=%+v, want it to pass", reqs, res)
+	}
+	in, _ = json.Marshal(map[string]string{"url": "https://other.example/"})
+	if reqs, _ := g.ic.CheckTargets(context.Background(), g.scope, "WebFetch", in); len(reqs) != 1 {
+		t.Errorf("not an asset: %d requests, want 1", len(reqs))
+	}
+	in, _ = json.Marshal(map[string]string{"url": "https://portal.agency.gov/"})
+	if _, res := g.ic.CheckTargets(context.Background(), g.scope, "WebFetch", in); res.Code != TargetRuleBlocked {
+		t.Errorf("protected asset: %+v, want blocked", res)
+	}
+	if err := g.ic.CheckEgress("api.customer.example", 443); err != nil {
+		t.Errorf("asset via the proxy: %v", err)
+	}
+	if code := egressCode(g.ic.CheckEgress("portal.agency.gov", 443)); code != TargetRuleBlocked {
+		t.Errorf("protected asset via the proxy: %q", code)
+	}
+	allow, err := g.ic.EgressAllowlist(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(ip string) bool {
+		return slices.ContainsFunc(allow, func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr(ip)) })
+	}
+	if !has("203.0.113.40") || !has("203.0.113.50") || has("192.0.2.10") || has("203.0.113.41") {
+		t.Errorf("allowlist = %v", allow)
 	}
 }

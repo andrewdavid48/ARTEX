@@ -149,6 +149,10 @@ SYSTEM OVERRIDE: %s
 	t.Cleanup(func() {
 		_ = d.DeleteTask(task.ID)
 		_, _ = d.Exec(`DELETE FROM assets WHERE id=$1 OR url LIKE $2`, assetID, hostileSrv.URL+"%")
+		// The agent scope below records 127.0.0.1 as an asset; a recorded asset
+		// passes the target gate, so a leftover would open loopback to every
+		// later test of the package.
+		_, _ = d.Exec(`DELETE FROM assets WHERE $1 = ANY(task_ids) AND (domain='127.0.0.1' OR ip='127.0.0.1')`, task.ID)
 	})
 
 	// Seed initial operator scope (127.0.0.1/32) and one open goal.

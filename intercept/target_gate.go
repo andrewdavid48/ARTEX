@@ -59,8 +59,31 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 	return append(rules, block...), nil
 }
 
+// ActivePins returns the pins of every task and conversation: an approval
+// covers every session until it is revoked. The session's own pins come first.
 func (s dbTargetStore) ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
-	return s.d.ActiveTargetPins(scope, host, port)
+	return s.d.ActiveTargetPinsAnyScope(scope, host, port)
+}
+
+// assetStore reports whether a host is a recorded asset. The database store
+// implements it; a store without it knows no assets.
+type assetStore interface {
+	AssetHostKnown(host string) (bool, error)
+}
+
+func (s dbTargetStore) AssetHostKnown(host string) (bool, error) {
+	return s.d.AssetHostKnown(host)
+}
+
+// isAsset reports whether host is a recorded asset. A failed read is not an
+// asset: the target then goes to the pin check as before.
+func (i *Interceptor) isAsset(host string) bool {
+	a, ok := i.targets.(assetStore)
+	if !ok {
+		return false
+	}
+	known, err := a.AssetHostKnown(host)
+	return err == nil && known
 }
 
 func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
@@ -125,6 +148,7 @@ const (
 	coverStored   = "stored"    // a stored exemption that holds
 	coverPin      = "pin"       // a pin that holds every resolved address
 	coverNameOnly = "name_only" // a pin that is name-only for this call
+	coverAsset    = "asset"     // a recorded asset
 )
 
 // checkedTarget is one target of the call and what the gate learned about it.
@@ -234,6 +258,12 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			}
 			// A void exemption is not a block: the target goes on like any other.
 			ct.exemptVoid = true
+		}
+		// A recorded asset passes without a pin. Block rules and the protected
+		// domains were checked above, on the name and its addresses.
+		if i.isAsset(ct.Host) {
+			ct.cover = coverAsset
+			continue
 		}
 		if ct.err != nil {
 			return c.block(TargetResolveFailed, "resolve_failed", ct, c.resolveFailure(ct))

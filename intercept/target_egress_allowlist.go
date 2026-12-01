@@ -21,6 +21,19 @@ func (s dbTargetStore) AllActivePins() ([]*db.TargetPin, error) {
 	return s.d.ListActiveTargetPins()
 }
 
+// assetHostLister lists every recorded asset host. The database store
+// implements it.
+type assetHostLister interface {
+	ListAssetHosts() (names, ips []string, err error)
+}
+
+func (s dbTargetStore) ListAssetHosts() (names, ips []string, err error) {
+	return s.d.ListAssetHosts()
+}
+
+// egressLookupLimit bounds the concurrent name lookups of one rebuild.
+const egressLookupLimit = 16
+
 // EgressAllowlist returns the addresses agent processes may reach directly,
 // for the kernel egress firewall (package egressfw):
 //
@@ -28,6 +41,7 @@ func (s dbTargetStore) AllActivePins() ([]*db.TargetPin, error) {
 //     for a name both the addresses a human approved and what it resolves to
 //     now (a CDN moves);
 //   - every exemption (derived and stored), at its public addresses;
+//   - every recorded asset: its IP, and what its names resolve to now;
 //
 // minus anything on the hardcoded protected-domain list: a pinned or exempt
 // name that is protected, or whose canonical name is, contributes nothing.
@@ -87,6 +101,16 @@ func (i *Interceptor) EgressAllowlist(ctx context.Context) ([]netip.Prefix, erro
 	}
 
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, egressLookupLimit)
+	lookup := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			f()
+		}()
+	}
 	for _, p := range pins {
 		kind, host, ok := normalizeHost(p.Host, false)
 		if !ok {
@@ -102,8 +126,8 @@ func (i *Interceptor) EgressAllowlist(ctx context.Context) ([]netip.Prefix, erro
 				mu.Unlock()
 			}
 		case TargetDomain:
-			wg.Add(1)
-			go func(h string, approved []string) { defer wg.Done(); name(h, approved, false) }(host, p.PinnedIPs)
+			h, approved := host, p.PinnedIPs
+			lookup(func() { name(h, approved, false) })
 		}
 	}
 	exempt := append(i.DerivedExemptions(), stored...)
@@ -118,8 +142,26 @@ func (i *Interceptor) EgressAllowlist(ctx context.Context) ([]netip.Prefix, erro
 				add(host)
 			}
 		case TargetDomain:
-			wg.Add(1)
-			go func(h string) { defer wg.Done(); name(h, nil, true) }(host)
+			h := host
+			lookup(func() { name(h, nil, true) })
+		}
+	}
+	if al, ok := i.targets.(assetHostLister); ok {
+		names, ips, err := al.ListAssetHosts()
+		if err != nil {
+			wg.Wait()
+			return nil, err
+		}
+		for _, ip := range ips {
+			if _, host, ok := normalizeHost(ip, false); ok {
+				add(host)
+			}
+		}
+		for _, n := range names {
+			if kind, host, ok := normalizeHost(n, false); ok && kind == TargetDomain && validHostname(host) {
+				h := host
+				lookup(func() { name(h, nil, false) })
+			}
 		}
 	}
 	wg.Wait()

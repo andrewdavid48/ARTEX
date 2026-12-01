@@ -33,8 +33,9 @@ func (s dbTargetStore) AnyActivePin(host string, port int) (bool, error) {
 //  2. a global asset block rule on the name, its canonical name or its
 //     addresses blocks;
 //  3. a configuration-derived or a holding stored exemption allows;
-//  4. an active pin of any task or conversation on the destination allows;
-//  5. everything else is refused.
+//  4. a recorded asset allows;
+//  5. an active pin of any task or conversation on the destination allows;
+//  6. everything else is refused.
 //
 // The pin check cannot tell which session a proxied connection belongs to, so
 // a destination approved in one task is reachable through the proxy from all
@@ -84,6 +85,9 @@ func (i *Interceptor) CheckEgress(host string, port int) error {
 		}
 	}
 	if exempt(ex.stored) && exemptionHolds(ct) {
+		return nil
+	}
+	if i.isAsset(h) {
 		return nil
 	}
 	store, ok := i.targets.(anyPinStore)
