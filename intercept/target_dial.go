@@ -225,8 +225,11 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 	if err != nil {
 		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the address of the connection could not be read (" + err.Error() + ")"}
 	}
-	if i.targets == nil {
-		return i.baseDialer()(ctx, network, addr)
+	// A connection without a scope (the Metasploit service, a tool pointed at
+	// the listener) is held to the recording proxy's default-deny policy:
+	// protected domains, block rules, exemptions, assets, approvals.
+	if err := i.CheckEgress(t.Host, t.Port); err != nil {
+		return nil, err
 	}
 	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
 	if err != nil {

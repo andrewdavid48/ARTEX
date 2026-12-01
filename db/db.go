@@ -364,6 +364,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return fmt.Errorf("seed intercept rules v3: %w", err)
 	}
+	if err := d.seedMetasploitInterceptRules(); err != nil {
+		return fmt.Errorf("seed metasploit intercept rules: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -418,6 +421,7 @@ var builtinSkillVisibility = map[string][]string{
 	"supply-chain":   {"pentest", "worker"},
 	"aws-posture":    {"pentest", "worker"},
 	"detection-hunt": {"pentest", "worker"},
+	"metasploit":     {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -698,6 +702,115 @@ ON CONFLICT DO NOTHING`,
 //
 // Exported as a package const only so the seeded regex is unit-testable without a DB.
 const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
+
+// MetasploitRules are the default approval rules of the metasploit tool,
+// matched on its input. Scanners and information gathering run without a
+// prompt (still target-gated); denial of service is refused; everything else
+// that can change a target, try credentials, run code or act in a session asks.
+// Every ask rule remembers an approval per target for MetasploitGrantTTL
+// (intercept.GrantCovers), so the same kind of action on the same target asks
+// once. Like every rule they are editable, and an "Always allow" adds an allow
+// rule.
+var MetasploitRules = []struct {
+	Name, Pattern, Action, Message string
+	Priority                       int
+}{
+	{"[built-in] Metasploit: denial of service",
+		`"module"\s*:\s*"auxiliary/dos/`, "deny",
+		"Metasploit denial-of-service modules are refused: they can take a target down", 100},
+	{"[built-in] Metasploit: exploits, post-exploitation, payloads",
+		`"module"\s*:\s*"(?:exploit|post|payload)/`, "ask",
+		"A Metasploit exploit, post-exploitation or payload module changes the target: it needs approval once per target", 60},
+	{"[built-in] Metasploit: fuzzers",
+		`"module"\s*:\s*"auxiliary/fuzzers/`, "ask",
+		"A Metasploit fuzzer sends malformed input that can disturb the target: it needs approval once per target", 60},
+	{"[built-in] Metasploit: evasion",
+		`"module"\s*:\s*"evasion/`, "ask",
+		"A Metasploit evasion module builds payloads made to evade defences: it needs approval once per module", 60},
+	{"[built-in] Metasploit: auxiliary modules that act on a target",
+		`"module"\s*:\s*"auxiliary/(?:admin|server|spoof|sqli|client|voip|cloud|bnat|vsploit|docx|fileformat|pdf)/`, "ask",
+		"This auxiliary module does more than scan or gather: it needs approval once per target", 60},
+	{"[built-in] Metasploit: scanners that log in or brute-force",
+		`"module"\s*:\s*"auxiliary/scanner/[^"]*(?:login|brute)`, "ask",
+		"This scanner tries credentials against the target: it needs approval once per target", 60},
+	{"[built-in] Metasploit: scanners that write, upload or delete",
+		`"module"\s*:\s*"auxiliary/scanner/[^"]*(?:put|upload|webdav|delete|writ)`, "ask",
+		"This scanner can change files on the target (upload, write, delete): it needs approval once per target", 60},
+	{"[built-in] Metasploit: scanners that execute",
+		`"module"\s*:\s*"auxiliary/scanner/[^"]*(?:exec|command|cmd|rce)`, "ask",
+		"This scanner runs commands on the target: it needs approval once per target", 60},
+	{"[built-in] Metasploit: commands in a session",
+		`"action"\s*:\s*"session_cmd"`, "ask",
+		"A command in an open Metasploit session runs on the compromised target: it needs approval once per session", 60},
+}
+
+// MetasploitGrantTTL is how long an approval of a Metasploit ask rule covers
+// the same rule on the same target.
+const MetasploitGrantTTL = 7 * 24 * time.Hour
+
+// Earlier shipped Metasploit rules that MetasploitRules replaces, by name and
+// the pattern they shipped with. The v3 migration rewrites or removes one only
+// while its pattern is unchanged: a rule the operator edited stays as it is.
+const (
+	msfRuleV1Deny        = "[built-in] Metasploit: denial of service, fuzzers, evasion"
+	msfRuleV1DenyPattern = `"module"\s*:\s*"(?:auxiliary/(?:dos|fuzzers)/|evasion/)`
+	msfRuleV2Combined    = "[built-in] Metasploit: scanners that write, log in or execute"
+	msfRuleV2Pattern     = `"module"\s*:\s*"auxiliary/scanner/[^"]*(?:put|upload|webdav|delete|writ|login|brute|exec|command|cmd|rce)`
+)
+
+// seedMetasploitInterceptRules inserts MetasploitRules on a new database, and
+// migrates the rules an earlier version seeded (v1: one deny rule for DoS,
+// fuzzers and evasion; v2: one combined scanner rule) to the current set.
+// Later edits and deletions by the operator are kept.
+func (d *DB) seedMetasploitInterceptRules() error {
+	if v, _, _ := d.GetSetting("intercept_metasploit_rules_v3"); v == "done" {
+		return nil
+	}
+	if v, _, _ := d.GetSetting("intercept_metasploit_rules_v1"); v == "done" {
+		// Existing database: rewrite the v1 deny rule to DoS only and drop the v2
+		// combined scanner rule, while they are as shipped.
+		var dos struct{ Name, Pattern, Message string }
+		for _, r := range MetasploitRules {
+			if r.Action == "deny" {
+				dos.Name, dos.Pattern, dos.Message = r.Name, r.Pattern, r.Message
+			}
+		}
+		if _, err := d.Exec(`UPDATE intercept_rules SET name=$1, pattern=$2, message=$3
+WHERE name=$4 AND pattern=$5 AND NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name=$1)`,
+			dos.Name, dos.Pattern, dos.Message, msfRuleV1Deny, msfRuleV1DenyPattern); err != nil {
+			return fmt.Errorf("migrate %q: %w", msfRuleV1Deny, err)
+		}
+		if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1 AND pattern=$2`, msfRuleV2Combined, msfRuleV2Pattern); err != nil {
+			return fmt.Errorf("migrate %q: %w", msfRuleV2Combined, err)
+		}
+	}
+	for _, r := range MetasploitRules {
+		if r.Action == "deny" {
+			// On an existing database the deny rule comes from the migration
+			// above; insert it only where no Metasploit deny rule exists.
+			var n int
+			if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name IN ($1, $2)`, r.Name, msfRuleV1Deny).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				continue
+			}
+		}
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, $2, 'tool_input', 'regex', $3, $4, $5, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.Name, r.Priority, r.Pattern, r.Action, r.Message); err != nil {
+			return fmt.Errorf("rule %q: %w", r.Name, err)
+		}
+	}
+	for _, v := range []string{"v1", "v2", "v3"} {
+		if err := d.SetSetting("intercept_metasploit_rules_"+v, "done"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (d *DB) seedDefaultInterceptRulesV3() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {

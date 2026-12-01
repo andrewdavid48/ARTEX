@@ -223,6 +223,7 @@ func run() int {
 	}
 	defer mgr.Close()
 	mgr.StartEgressFirewall(ctx, egressFW)
+	mgr.StartPacketCapture(ctx) // pcap of agent and Metasploit packets (needs the firewall)
 	// trivy/grype databases: seeded from the image, refreshed every 24 h, and
 	// exported to agent processes before any of them starts.
 	mgr.StartScannerDB(ctx)

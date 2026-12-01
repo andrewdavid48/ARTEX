@@ -25,7 +25,7 @@ func TestFirewallLinux(t *testing.T) {
 		t.Skip("nft not installed")
 	}
 	const uid = 65534
-	fw, err := Install(uid)
+	fw, err := Install(Config{UIDs: []uint32{uid}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,14 +61,14 @@ func TestFirewallLinux(t *testing.T) {
 	}
 	// Approved: the packet leaves (the gateway answers or ignores port 9, but
 	// the firewall no longer rejects it).
-	if _, err := fw.Sync([]netip.Prefix{netip.PrefixFrom(netip.MustParseAddr(gw), 32)}); err != nil {
+	if _, err := fw.Sync([]netip.Prefix{netip.PrefixFrom(netip.MustParseAddr(gw), 32)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := as(uid, dial); rejected(out) {
 		t.Errorf("approved range still refused: %q", out)
 	}
 	// Revoked again.
-	if _, err := fw.Sync(nil); err != nil {
+	if _, err := fw.Sync(nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := as(uid, dial); !rejected(out) {

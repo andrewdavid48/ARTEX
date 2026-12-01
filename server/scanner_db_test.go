@@ -88,3 +88,30 @@ func TestScannerDBEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestPcapPruneAndArgs(t *testing.T) {
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "egress.pcap3"), filepath.Join(dir, "egress.pcap4")
+	for _, f := range []string{old, fresh} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(old, now.Add(-8*24*time.Hour), now.Add(-8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	prunePcaps(dir, now)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("a pcap older than 7 days was kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("a fresh pcap was removed")
+	}
+	args := strings.Join(pcapArgs("/d"), " ")
+	for _, want := range []string{"-i nflog:10", "-C 100", "-W 20", "-Z root", "-w /d/egress.pcap", "-U"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("tcpdump args %q lack %q", args, want)
+		}
+	}
+}

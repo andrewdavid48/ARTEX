@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -33,7 +34,8 @@ func (s dbTargetStore) AnyActivePin(host string, port int) (bool, error) {
 //  2. a global asset block rule on the name, its canonical name or its
 //     addresses blocks;
 //  3. a configuration-derived or a holding stored exemption allows;
-//  4. a recorded asset allows;
+//  4. a recorded asset allows, and an address on the firewall's allowlist
+//     (the resolved addresses of approved and asset names) allows;
 //  5. an active pin of any task or conversation on the destination allows;
 //  6. everything else is refused.
 //
@@ -90,6 +92,9 @@ func (i *Interceptor) CheckEgress(host string, port int) error {
 	if i.isAsset(h) {
 		return nil
 	}
+	if kind == TargetIP && i.inEgressAllowlist(h) {
+		return nil
+	}
 	store, ok := i.targets.(anyPinStore)
 	if !ok {
 		return &dialError{code: TargetNotApproved, target: t.String(), reason: "no approved pin covers it"}
@@ -103,4 +108,28 @@ func (i *Interceptor) CheckEgress(host string, port int) error {
 			reason: "it is not an approved target; only destinations a human approved for a task or conversation are reachable"}
 	}
 	return nil
+}
+
+// SetEgressAllowlistCache stores the address allowlist of the last firewall
+// rebuild for CheckEgress.
+func (i *Interceptor) SetEgressAllowlistCache(prefixes []netip.Prefix) {
+	cp := append([]netip.Prefix(nil), prefixes...)
+	i.egressAllow.Store(&cp)
+}
+
+func (i *Interceptor) inEgressAllowlist(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	p := i.egressAllow.Load()
+	if p == nil {
+		return false
+	}
+	for _, pfx := range *p {
+		if pfx.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
 }

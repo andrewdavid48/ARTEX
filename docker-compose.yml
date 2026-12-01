@@ -74,6 +74,14 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # Metasploit (services msf-init and metasploit below): the SOCKS5 listener every
+      # module run goes through (egress policy + recording), and the RPC the server's
+      # metasploit tool drives. The RPC password stays with the server.
+      ARTEX_SOCKS5_ENABLED: "1"
+      ARTEX_SOCKS5_ADDR: "127.0.0.1:1080"
+      ARTEX_MSF_RPC_ADDR: "127.0.0.1:55553"
+      ARTEX_MSF_RPC_USER: "msf"
+      ARTEX_MSF_RPC_PASS: ${MSF_RPC_PASS:?Please set MSF_RPC_PASS in .env}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -89,5 +97,85 @@ services:
       - ./skills:/app/skills
     restart: unless-stopped
 
+  # ---------------------------------------------------------------- Metasploit ---
+  # Shares artex's network namespace (network_mode: service:artex) and runs as uid
+  # 10002, which artex's kernel egress firewall filters like the agent executor:
+  # loopback, DNS, its own database, approved targets and recorded assets only;
+  # protected domains never. Its packets go to artex's packet capture (<data>/pcap).
+  # msfrpcd listens on 127.0.0.1 inside that namespace; only the artex server has the
+  # RPC password, and every module run is forced through artex's SOCKS5 listener.
+  # Needs MSF_RPC_PASS and MSF_DB_PASS in .env. Recreate metasploit when artex is
+  # recreated: it lives in artex's network namespace.
+  # One-shot: the msf database role and database, and the home volume owned by
+  # the metasploit uid with its database.yml.
+  msf-init:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-artex}
+      PGDATABASE: ${POSTGRES_DB:-artex}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
+      MSF_DB_PASS: ${MSF_DB_PASS:?Please set MSF_DB_PASS in .env}
+    volumes:
+      - msfhome:/msfhome
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        psql -v ON_ERROR_STOP=1 -v pass="$$MSF_DB_PASS" <<'SQL'
+        SELECT format('CREATE ROLE msf LOGIN PASSWORD %L', :'pass') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'msf') \gexec
+        SELECT format('ALTER ROLE msf PASSWORD %L', :'pass') \gexec
+        SELECT 'CREATE DATABASE msf OWNER msf' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'msf') \gexec
+        SQL
+        mkdir -p /msfhome/.msf4
+        umask 077
+        printf 'production:\n  adapter: postgresql\n  database: msf\n  username: msf\n  password: "%s"\n  host: postgres\n  port: 5432\n  pool: 5\n  timeout: 5\n' "$$MSF_DB_PASS" > /msfhome/.msf4/database.yml
+        chown -R 10002:10002 /msfhome
+        chmod 700 /msfhome /msfhome/.msf4
+    restart: "no"
+
+  metasploit:
+    # Native build (arm64 on Apple Silicon, amd64 elsewhere) from Rapid7's own
+    # Dockerfile, pinned to the commit of tag 6.5.9 (published 2026-11-05). The
+    # published image is amd64 only and runs emulated on Apple Silicon.
+    build:
+      context: https://github.com/rapid7/metasploit-framework.git#f8175651db7f6bd641398fb64fc7db19471f02ea
+    image: artex-metasploit:6.5.9
+    network_mode: "service:artex"
+    user: "10002:10002"
+    depends_on:
+      artex:
+        condition: service_started
+      msf-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /home/msf
+      MSF_RPC_PASS: ${MSF_RPC_PASS:?Please set MSF_RPC_PASS in .env}
+    volumes:
+      - msfhome:/home/msf
+    working_dir: /usr/src/metasploit-framework
+    # The image entrypoint creates a user at run time and can fall back to
+    # root; start msfrpcd directly as uid 10002 instead. -S: plain HTTP on
+    # loopback only; -f: foreground.
+    entrypoint: ["/bin/sh", "-c"]
+    # Wait (up to 2 min) until the egress firewall lets this uid reach its database:
+    # msfrpcd tries the database once at start and does not retry.
+    command: ["for i in $$(seq 60); do nc -z -w 2 postgres 5432 && break; sleep 2; done; exec ./msfrpcd -f -S -a 127.0.0.1 -p 55553 -U msf -P \"$$MSF_RPC_PASS\""]
+    # The image gives ruby and nmap file capabilities (NET_RAW, NET_BIND_SERVICE);
+    # the kernel refuses to run a binary whose file capabilities are outside the
+    # container's bounding set, so those two stay in it. no-new-privileges keeps
+    # uid 10002 from ever gaining them.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  msfhome:

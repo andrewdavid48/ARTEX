@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +32,28 @@ func InstallEgressFirewall(p ExecPrivilege) (*egressfw.Firewall, error) {
 	if !p.Enabled {
 		return nil, errors.New("agent processes run with the server's identity, so there is no executor uid to filter")
 	}
-	return egressfw.Install(p.UID)
+	return egressfw.Install(egressfw.Config{
+		UIDs:     []uint32{p.UID, MetasploitUID},
+		DBUIDs:   []uint32{MetasploitUID},
+		LogGroup: egressLogGroup,
+	})
+}
+
+// MetasploitUID is the uid of the Metasploit service (service metasploit in docker-compose.yml).
+// It shares the server's network namespace, so the firewall filters it like
+// the executor; it may also reach its own database (metasploitDBHost).
+const MetasploitUID = 10002
+
+// egressLogGroup is the nflog group the firewall copies filtered packets to;
+// the packet capture (pcap.go) reads it.
+const egressLogGroup = 10
+
+// metasploitDBHost is the database host of the Metasploit service.
+func metasploitDBHost() string {
+	if h := strings.TrimSpace(os.Getenv("ARTEX_MSF_DB_HOST")); h != "" {
+		return h
+	}
+	return "postgres"
 }
 
 // egressState is the manager's handle on the firewall.
@@ -59,7 +84,7 @@ func (m *Manager) StartEgressFirewall(ctx context.Context, fw *egressfw.Firewall
 			case <-t.C:
 				if err := fw.Check(); err != nil {
 					log.Printf("[egressfw] %v; reinstalling", err)
-					nfw, ierr := egressfw.Install(fw.UID())
+					nfw, ierr := egressfw.Install(fw.Config())
 					if ierr != nil {
 						log.Printf("[egressfw] reinstall failed: %v", ierr)
 						continue
@@ -83,6 +108,16 @@ func (m *Manager) syncEgress(ctx context.Context) {
 	if fw == nil {
 		return
 	}
+	// The Metasploit database host first, on its own short deadline: resolving
+	// every approved and asset name below can use up the sync deadline.
+	var dbAddrs []netip.Addr
+	dctx, dcancel := context.WithTimeout(ctx, 3*time.Second)
+	if addrs, err := net.DefaultResolver.LookupNetIP(dctx, "ip4", metasploitDBHost()); err == nil {
+		dbAddrs = addrs
+	} else {
+		log.Printf("[egressfw] resolve the Metasploit database host %s: %v", metasploitDBHost(), err)
+	}
+	dcancel()
 	ctx, cancel := context.WithTimeout(ctx, egressSyncTimeout)
 	defer cancel()
 	allow, err := m.interceptor.EgressAllowlist(ctx)
@@ -90,7 +125,8 @@ func (m *Manager) syncEgress(ctx context.Context) {
 		log.Printf("[egressfw] build allowlist: %v (previous allowlist kept)", err)
 		return
 	}
-	skipped, err := fw.Sync(allow)
+	m.interceptor.SetEgressAllowlistCache(allow)
+	skipped, err := fw.Sync(allow, dbAddrs)
 	if err != nil {
 		log.Printf("[egressfw] apply allowlist: %v (previous allowlist kept)", err)
 		return

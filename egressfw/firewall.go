@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ var ErrUnsupported = errors.New("the agent egress firewall needs Linux with nfta
 
 // Firewall is an installed table. Its methods are safe for concurrent use.
 type Firewall struct {
-	uid uint32
+	cfg Config
 	mu  sync.Mutex
 	// last is the script of the last successful Sync, so an unchanged
 	// allowlist costs no nft call.
@@ -40,31 +41,31 @@ func run(script string, args ...string) error {
 	return nil
 }
 
-// Install creates (or recreates) the table for the executor uid with an empty
-// allowlist: from here on the executor reaches loopback and DNS only, until
-// Sync adds approved addresses.
-func Install(uid uint32) (*Firewall, error) {
+// Install creates (or recreates) the table with an empty allowlist: from here
+// on the filtered users reach loopback and DNS only, until Sync adds approved
+// addresses.
+func Install(cfg Config) (*Firewall, error) {
 	if runtime.GOOS != "linux" {
 		return nil, ErrUnsupported
 	}
-	if uid == 0 {
-		return nil, errors.New("the agent egress firewall cannot filter uid 0")
+	if len(cfg.UIDs) == 0 || slices.Contains(cfg.UIDs, 0) || slices.Contains(cfg.DBUIDs, 0) {
+		return nil, errors.New("the agent egress firewall needs at least one uid, and cannot filter uid 0")
 	}
 	if _, err := exec.LookPath("nft"); err != nil {
 		return nil, fmt.Errorf("%w: nft not found: %v", ErrUnsupported, err)
 	}
 	conf, _ := os.ReadFile("/etc/resolv.conf")
-	if err := run(Ruleset(uid, Resolvers(string(conf)))); err != nil {
+	if err := run(Ruleset(cfg, Resolvers(string(conf)))); err != nil {
 		return nil, fmt.Errorf("install the agent egress firewall (the container needs NET_ADMIN): %w", err)
 	}
-	return &Firewall{uid: uid}, nil
+	return &Firewall{cfg: cfg}, nil
 }
 
-// Sync replaces the allowlist with prefixes. It returns the prefixes it left
-// out (too broad, loopback, ...).
-func (f *Firewall) Sync(prefixes []netip.Prefix) (skipped []netip.Prefix, err error) {
+// Sync replaces the allowlist with prefixes, and the database set with db. It
+// returns the prefixes it left out (too broad, loopback, ...).
+func (f *Firewall) Sync(prefixes []netip.Prefix, db []netip.Addr) (skipped []netip.Prefix, err error) {
 	v4, v6, skipped := Normalize(prefixes)
-	script := SyncScript(v4, v6)
+	script := SyncScript(v4, v6, db)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if script == f.last {
@@ -85,11 +86,13 @@ func (f *Firewall) Check() error {
 	if err != nil {
 		return fmt.Errorf("the agent egress firewall is not installed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	if !strings.Contains(string(out), fmt.Sprintf("skuid != %d", f.uid)) {
-		return fmt.Errorf("the agent egress firewall chain does not filter uid %d", f.uid)
+	for _, u := range f.cfg.UIDs {
+		if !strings.Contains(string(out), fmt.Sprint(u)) {
+			return fmt.Errorf("the agent egress firewall chain does not filter uid %d", u)
+		}
 	}
 	return nil
 }
 
-// UID is the uid the firewall filters.
-func (f *Firewall) UID() uint32 { return f.uid }
+// Config is what the firewall was installed with.
+func (f *Firewall) Config() Config { return f.cfg }

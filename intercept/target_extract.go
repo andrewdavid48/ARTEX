@@ -100,6 +100,11 @@ func extractDeclared(toolName string, input []byte) targetList {
 	case "shell_send":
 		text = declaredFields(input).Text
 		out.scan(text)
+	case "metasploit":
+		out.scanStrings(input)
+		for _, t := range metasploitTargets(input) {
+			out.add(t)
+		}
 	default:
 		out.scanStrings(input)
 	}
@@ -345,4 +350,51 @@ func validPort(s string) int {
 		return 0
 	}
 	return n
+}
+
+// metasploitTargets reads the targets of a metasploit tool call: every entry
+// of RHOSTS / RHOST (separated by spaces or commas; names, addresses, ranges
+// or URLs), on RPORT when it is set. Unlike a shell command, a bare name in
+// RHOSTS is a target. A session command is read like a shell command.
+func metasploitTargets(input []byte) []Target {
+	var in struct {
+		Action  string            `json:"action"`
+		Options map[string]string `json:"options"`
+		Command string            `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil {
+		return nil
+	}
+	var out []Target
+	if in.Action == "session_cmd" {
+		var l targetList
+		l.scan(in.Command)
+		return l.targets
+	}
+	port := 0
+	var hosts []string
+	for k, v := range in.Options {
+		switch strings.ToUpper(k) {
+		case "RPORT":
+			port, _ = strconv.Atoi(strings.TrimSpace(v))
+		case "RHOSTS", "RHOST":
+			hosts = append(hosts, strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })...)
+		}
+	}
+	for _, h := range hosts {
+		if strings.Contains(h, "://") {
+			if t, ok := NormalizeTarget(h); ok {
+				out = append(out, t)
+			}
+			continue
+		}
+		if kind, host, ok := normalizeHost(h, true); ok {
+			p := port
+			if kind == TargetCIDR {
+				p = 0
+			}
+			out = append(out, Target{Kind: kind, Host: host, Port: p})
+		}
+	}
+	return out
 }

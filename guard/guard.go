@@ -204,8 +204,20 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		if ctx.Err() != nil {
 			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
 		}
+		// A remembered approval of this rule for every subject of the call
+		// (intercept/grants.go) answers the ask without a prompt; the call is
+		// logged as allowed, with the grants it ran on.
+		if covered, why := g.interceptor.GrantCovers(dec, ev.ToolName, ev.Input); covered {
+			granted := dec
+			granted.Action, granted.Message = "allow", why
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), granted, ev.ToolName, ev.Input, "allowed")
+			break
+		}
 		ask = &dec
 	}
+	// The ask this call raises, if any: approved by either path below (its own
+	// prompt, or the target request it merged into), it is remembered.
+	asked := ask
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
@@ -221,6 +233,9 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
+	}
+	if asked != nil {
+		g.interceptor.RecordGrants(*asked, ev.ToolName, ev.Input, "operator")
 	}
 	return hook.Result{}
 }

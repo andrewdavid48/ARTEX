@@ -373,6 +373,14 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 	if spec.Egress {
 		failures = append(failures, egressProbeFailures()...)
 	}
+	// The Metasploit RPC password stays with the server: an agent process that
+	// had it could drive msfrpcd directly, around the metasploit tool and its
+	// approval rules.
+	for _, name := range []string{"ARTEX_MSF_RPC_PASS", "MSF_RPC_PASS"} {
+		if os.Getenv(name) != "" {
+			fail("the Metasploit RPC password (%s) reached Bash", name)
+		}
+	}
 	for i := range spec.DB {
 		db := &spec.DB[i]
 		if err := connectWithoutPassword(db); err == nil {

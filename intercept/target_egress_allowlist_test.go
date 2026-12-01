@@ -117,3 +117,24 @@ func TestAssetsPassWithoutPin(t *testing.T) {
 		t.Errorf("allowlist = %v", allow)
 	}
 }
+
+// RHOSTS of a metasploit call are declared targets, bare names included; a
+// protected name there is blocked.
+func TestMetasploitTargets(t *testing.T) {
+	got := metasploitTargets([]byte(`{"action":"run","module":"auxiliary/scanner/x","options":{"RHOSTS":"api.example.com, 203.0.113.5 198.51.100.0/24","RPORT":"8443"}}`))
+	want := []Target{{Kind: TargetDomain, Host: "api.example.com", Port: 8443}, {Kind: TargetIP, Host: "203.0.113.5", Port: 8443}, {Kind: TargetCIDR, Host: "198.51.100.0/24"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("targets = %+v", got)
+	}
+	g := newGate(t)
+	g.res.set("army.mil", "192.0.2.1")
+	in := []byte(`{"action":"run","module":"auxiliary/scanner/x","options":{"RHOSTS":"army.mil"}}`)
+	if _, res := g.ic.CheckTargets(context.Background(), g.scope, "metasploit", in); res.Code != TargetRuleBlocked {
+		t.Errorf("protected RHOSTS: %+v", res)
+	}
+	g.res.set("unapproved.example", "203.0.113.9")
+	in = []byte(`{"action":"run","module":"auxiliary/scanner/x","options":{"RHOSTS":"unapproved.example"}}`)
+	if reqs, _ := g.ic.CheckTargets(context.Background(), g.scope, "metasploit", in); len(reqs) != 1 {
+		t.Errorf("unapproved RHOSTS: %d requests, want 1", len(reqs))
+	}
+}

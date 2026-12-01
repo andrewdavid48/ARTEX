@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -232,6 +234,15 @@ type Interceptor struct {
 	derivedExempt func() []string
 	// onTargetsChanged is called when approved targets or exemptions change.
 	onTargetsChanged func()
+	// grants stores remembered approvals of ask rules (grants.go); nil without
+	// a database.
+	grants grantStore
+	// egressAllow is the address allowlist of the last firewall rebuild (the
+	// resolved addresses of approved and asset names, exemptions, IP pins):
+	// CheckEgress lets an IP destination in it through, so a client that
+	// connects to an approved name by its address (Metasploit resolves RHOSTS
+	// before it connects) is not refused.
+	egressAllow atomic.Pointer[[]netip.Prefix]
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
@@ -290,8 +301,12 @@ var defaultEnabledTools = []string{
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
 // first use.
 func New(d *db.DB) *Interceptor {
-	return &Interceptor{db: d, pending: newPendingManager(),
+	i := &Interceptor{db: d, pending: newPendingManager(),
 		targets: dbTargetStore{d}, resolve: newResolveCache(systemResolver{}), dial: baseDial}
+	if d != nil {
+		i.grants = d
+	}
+	return i
 }
 
 // Invalidate clears the in-memory rule cache and the enabled-tools cache.
@@ -398,6 +413,9 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 // pattern as rules(). When the set cannot be loaded it answers true for every
 // tool, so the call reaches the rule path, where Match denies it.
 func (i *Interceptor) IsToolEnabled(name string) bool {
+	if alwaysRuledTools[name] {
+		return true
+	}
 	i.mu.RLock()
 	if i.enabledTools != nil {
 		v := i.enabledTools[name]
@@ -415,6 +433,12 @@ func (i *Interceptor) IsToolEnabled(name string) bool {
 	}
 	return i.enabledTools[name]
 }
+
+// alwaysRuledTools enter the rule system whatever the enabled-tools setting
+// says: their safety depends on the rules (the metasploit tool's ask and deny
+// rules), and the setting is saved per installation, so a tool added later
+// would otherwise never be checked.
+var alwaysRuledTools = map[string]bool{"metasploit": true}
 
 // GetEnabledTools returns the ordered list of tool names that are currently
 // configured to enter the intercept rule system. When the setting has never been

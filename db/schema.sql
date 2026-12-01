@@ -1631,3 +1631,16 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- Remembered approvals of ask rules (Metasploit): a human approval of rule_id for
+-- a subject (a target host, a session or a module) lets the same rule on the
+-- same subject run without a new prompt until expires_at.
+CREATE TABLE IF NOT EXISTS intercept_grants (
+    id          BIGSERIAL PRIMARY KEY,
+    rule_id     BIGINT NOT NULL,
+    subject     TEXT NOT NULL,
+    granted_by  TEXT NOT NULL DEFAULT '',
+    granted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL,
+    UNIQUE (rule_id, subject)
+);

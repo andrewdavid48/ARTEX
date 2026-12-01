@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/msfrpc"
 	"io"
 	"log"
 	"net"
@@ -55,6 +56,8 @@ type Server struct {
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
+
+	msf *msfrpc.Client // Metasploit RPC (metasploit.go); nil when not set up
 
 	execPriv  ExecPrivilege   // identity agent processes run under; zero keeps the server's own
 	isolation IsolationStatus // result of the startup isolation self-test (isolation.go); zero when not run
@@ -209,6 +212,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	s.msf = metasploitClientFromEnv()
 	s.initSetupToken()
 	s.loadPasswordVersion()
 	s.initSideQuestions()
